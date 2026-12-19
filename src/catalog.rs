@@ -1,0 +1,63 @@
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Platform {
+    Nes,
+    Gb,
+    Gbc,
+    Gba,
+}
+impl Platform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Nes => "FC / NES",
+            Self::Gb => "GB",
+            Self::Gbc => "GBC",
+            Self::Gba => "GBA",
+        }
+    }
+    pub fn core(self) -> &'static str {
+        match self {
+            Self::Nes => "Nestopia",
+            Self::Gb | Self::Gbc => "Gambatte",
+            Self::Gba => "mGBA",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Game {
+    pub id: String,
+    pub title: String,
+    pub platform: Platform,
+    pub art: Option<PathBuf>,
+    pub subtitle: String,
+    pub serial: usize,
+}
+
+/// Artwork for an explicitly selected, non-playable gallery tour. Never
+/// append these records to an installed collection or send them to the host.
+pub fn tour(assets: &Path, zh: bool) -> Vec<Game> {
+    use Platform::*;
+    [
+        ("star", Gbc, "星尾物语", "Starbound Tales"),
+        ("sword", Gba, "晨星之剑", "Astral Blade"),
+        ("sky", Nes, "破晓飞行", "Suncrest"),
+        ("tide", Gbc, "翡翠潮汐", "Emerald Drift"),
+        ("moon", Gba, "绯月夜曲", "Crimson Nocturne"),
+        ("jungle", Nes, "铁幕丛林", "Iron Canopy"),
+        ("circuit", Gba, "极光赛道", "Velocia Circuit"),
+        ("cloud", Gb, "云上旅人", "Cloud Wander"),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(key, platform, cn, en))| Game {
+        id: format!("tour:{key}"),
+        title: if zh { cn } else { en }.to_owned(),
+        platform,
+        art: Some(assets.join("demo").join(format!("{key}.png"))),
+        subtitle: en.to_uppercase(),
+        serial: i + 1,
+    })
+    .collect()
+}

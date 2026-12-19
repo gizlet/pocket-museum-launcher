@@ -1,0 +1,251 @@
+//! Artwork coordinates start at the top left. The object space is centred,
+//! Y up, with one unit equal to 600 artwork pixels and +Z towards the viewer.
+
+use super::Shape;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub(super) struct Vertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    uv: [f32; 2],
+    // w selects plastic, acrylic, cover or ink. xyz are specific to each.
+    material: [f32; 4],
+}
+
+impl Vertex {
+    pub fn new(
+        shape: Shape,
+        [x, y, z]: [f32; 3],
+        normal: [f32; 3],
+        uv: [f32; 2],
+        material: [f32; 4],
+    ) -> Self {
+        let height = if shape.boxed() { 732. } else { shape.height() };
+        Self {
+            pos: [
+                x / 600. - 0.5,
+                (0.5 - y / height) * shape.height() / 600.,
+                z / 600.,
+            ],
+            normal,
+            uv,
+            material,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    x: f32,
+    y: f32,
+    nx: f32,
+    ny: f32,
+}
+
+impl Point {
+    fn offset(self, inset: f32) -> [f32; 2] {
+        [self.x - self.nx * inset, self.y - self.ny * inset]
+    }
+}
+
+fn outline(shape: Shape, lip: bool) -> Vec<Point> {
+    let r = if shape.boxed() {
+        5.
+    } else if shape == Shape::Gba {
+        14.
+    } else {
+        21.
+    };
+    let h = if lip {
+        84.
+    } else if shape.boxed() {
+        732.
+    } else {
+        shape.height()
+    };
+    // The upper end of the short card seats inside the wider lip. Keeping
+    // its top recessed avoids two coincident top surfaces when tilted.
+    let (x, y) = if shape == Shape::Gba && !lip {
+        (14., 60.)
+    } else {
+        (0., 0.)
+    };
+    let mut path = Vec::new();
+    // A negative radius traverses the concave corner of the GB lock recess.
+    let mut corner = |x: f32, y: f32, radius: f32, degrees: f32| {
+        for i in 0..=5 {
+            let theta = (degrees + radius.signum() * i as f32 * 18.).to_radians();
+            let (ny, nx) = theta.sin_cos();
+            path.push(Point {
+                x: x + nx * radius,
+                y: y + ny * radius,
+                nx,
+                ny,
+            });
+        }
+    };
+    corner(x + r, y + r, r, 180.);
+    if shape == Shape::Gb {
+        corner(515., 10., 10., 270.);
+        corner(535., 47., -10., 0.);
+        corner(590., 67., 10., 270.);
+    } else {
+        corner(600. - x - r, y + r, r, 270.);
+    }
+    corner(600. - x - r, h - r, r, 0.);
+    corner(x + r, h - r, r, 90.);
+    path
+}
+
+struct Body {
+    shape: Shape,
+    lip: bool,
+    half_depth: f32,
+    bevel: f32,
+    h: f32,
+    atlas: [f32; 2],
+}
+
+impl Body {
+    fn new(shape: Shape, lip: bool) -> Self {
+        let h = if shape.boxed() { 732. } else { shape.height() };
+        let d = shape.depth();
+        Self {
+            shape,
+            lip,
+            h,
+            half_depth: d * 0.5 + if lip { 7. } else { 0. },
+            bevel: if shape.boxed() {
+                3.
+            } else if lip {
+                5.
+            } else {
+                8.
+            },
+            atlas: [
+                1200. + d + if shape == Shape::Gbc { 600. } else { 0. },
+                h + d,
+            ],
+        }
+    }
+
+    fn face(&self, [x, y]: [f32; 2], sign: f32) -> Vertex {
+        let u = if sign > 0. { x } else { 1200. - x };
+        let acrylic = if self.shape == Shape::Gbc { 1. } else { 0. };
+        Vertex::new(
+            self.shape,
+            [x, y, self.half_depth * sign],
+            [0., 0., sign],
+            [u / self.atlas[0], y / self.atlas[1]],
+            [1. - x / 600., y / self.h, 0., acrylic],
+        )
+    }
+
+    // Rounded profile from the flat front to the split seam and around to
+    // the rear. Derive normals analytically so the highlight moves smoothly.
+    fn rim(&self, point: Point, angle: f32, side: f32, horizontal: bool) -> Vertex {
+        let (out, face) = angle.to_radians().sin_cos();
+        let [x, y] = point.offset((1. - out) * self.bevel);
+        let z = (self.half_depth - (1. - face) * self.bevel) * side;
+        let d = self.shape.depth();
+        let across = (0.5 - z / (2. * self.half_depth)) * (d - 4.) + 2.;
+        let [u, v] = if horizontal && (!self.lip || point.ny < 0.) {
+            if point.ny < 0. {
+                [600. + x, self.h + across]
+            } else {
+                [x, self.h + d - across]
+            }
+        } else {
+            let along = if point.nx > 0. { across } else { d - across };
+            [1200. + along, y.clamp(3., self.h - 3.)]
+        };
+        Vertex::new(
+            self.shape,
+            [x, y, z],
+            [point.nx * out, -point.ny * out, face * side],
+            [u / self.atlas[0], v / self.atlas[1]],
+            [0.; 4],
+        )
+    }
+
+    fn append(&self, vertices: &mut Vec<Vertex>) {
+        let points = outline(self.shape, self.lip);
+        let centre = [300., if self.lip { 42. } else { self.h * 0.5 }];
+        for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
+            // All outlines, including the locking recess, are star-shaped
+            // about the centre. Winding is reversed on the opposite side.
+            for s in [1., -1.] {
+                let (p, q) = if s > 0. { (b, a) } else { (a, b) };
+                vertices.extend([
+                    self.face(centre, s),
+                    self.face(p.offset(self.bevel), s),
+                    self.face(q.offset(self.bevel), s),
+                ]);
+            }
+            let horizontal = (a.x - b.x).abs() > (a.y - b.y).abs();
+            let ring = |angle, s| {
+                [
+                    self.rim(a, angle, s, horizontal),
+                    self.rim(b, angle, s, horizontal),
+                ]
+            };
+            let mut previous = ring(0., 1.);
+            for (angle, s) in [
+                (30., 1.),
+                (60., 1.),
+                (90., 1.),
+                (90., -1.),
+                (60., -1.),
+                (30., -1.),
+                (0., -1.),
+            ] {
+                let next = ring(angle, s);
+                vertices.extend([
+                    previous[0],
+                    previous[1],
+                    next[0],
+                    next[0],
+                    previous[1],
+                    next[1],
+                ]);
+                previous = next;
+            }
+        }
+    }
+}
+
+pub(super) fn shell(shape: Shape) -> Vec<Vertex> {
+    let mut vertices = Vec::new();
+    Body::new(shape, false).append(&mut vertices);
+    if shape == Shape::Gba {
+        Body::new(shape, true).append(&mut vertices);
+    }
+    vertices
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shells_have_consistent_winding_and_valid_uvs() {
+        for shape in super::super::SHAPES {
+            let v = shell(shape);
+            assert!(v.len() <= 2400);
+            assert!(
+                v.iter()
+                    .flat_map(|p| p.uv)
+                    .all(|value| (0.0..=1.).contains(&value))
+            );
+            for tri in v.as_chunks::<3>().0 {
+                let [a, b, c] = [tri[0].pos, tri[1].pos, tri[2].pos];
+                let [x, y, z] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                let [u, v, w] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+                let [nx, ny, nz] = tri[0].normal;
+                let dot = nx * (y * w - z * v) + ny * (z * u - x * w) + nz * (x * v - y * u);
+                assert!(dot > 0., "{shape:?} {a:?} {b:?} {c:?}");
+            }
+        }
+    }
+}

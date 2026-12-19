@@ -1,0 +1,133 @@
+name: CI
+
+on:
+  issue_comment:
+    types: [created]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: Pull request to run for; leave empty to run on the selected ref.
+        required: false
+        default: ''
+        type: string
+      head_sha:
+        description: Expected pull-request head; a moved head is skipped.
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: store-ci-${{ (github.event_name == 'issue_comment' || inputs.pull_request_number != '') && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  start:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.pull_request_number != '')
+      || (github.event_name == 'issue_comment' && github.event.issue.pull_request
+          && contains(github.event.comment.body, '/ci'))
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+    uses: gizlet/.github/.github/workflows/pr-check-start.yml@latest
+    with:
+      check-name: CI
+      command: /ci
+      pull_request_number: ${{ inputs.pull_request_number }}
+      head_sha: ${{ inputs.head_sha }}
+
+  package:
+    name: Test and package (ARM64)
+    needs: start
+    if: >-
+      !cancelled() && (
+        needs.start.outputs.run == 'true'
+        || (needs.start.result == 'skipped' && github.event_name != 'issue_comment'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: ci-${{ needs.start.outputs.number || github.run_id }}
+      cancel-in-progress: ${{ needs.start.outputs.number != '' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: ${{ needs.start.outputs.head_sha || github.sha }}
+          persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: gizlet/os
+          ref: 35ef5b7a034c3c69ebed4bd8ed1b2793aaf9ea18
+          path: gizlet-os
+          persist-credentials: false
+      - name: Install build tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential cmake libclang-dev libgl1-mesa-dev libx11-dev libxcursor-dev \
+            libxi-dev libxinerama-dev libxrandr-dev squashfs-tools uidmap
+          rustup target add aarch64-unknown-linux-gnu
+      - run: |
+          rustup component add rustfmt clippy
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          ./scripts/dev.sh test
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29
+        with:
+          version: 0.17.1
+          use-cache: false
+      - name: Verify Gizlet OS v0.28.0 and extract its ARM64 library
+        run: |
+          base=https://gizlet.io/assets/releases/v0.28.0
+          for file in manifest.json manifest.json.sig runtime/gizlet-runtime-1.sqfs; do
+            curl --fail --silent --show-error --location --retry 3 "$base/$file" -o "$RUNNER_TEMP/${file##*/}"
+          done
+          ssh-keygen -Y verify -f gizlet-os/rootfs/usr/lib/gizlet/launcher/allowed_signers \
+            -I launcher -n gizlet-launcher -s "$RUNNER_TEMP/manifest.json.sig" < "$RUNNER_TEMP/manifest.json"
+          cd "$RUNNER_TEMP"
+          jq -er 'select(.tag == "v0.28.0" and .ota.runtime.path == "runtime/gizlet-runtime-1.sqfs") | .ota.runtime.sha256 + "  gizlet-runtime-1.sqfs"' manifest.json | sha256sum --check
+          unsquashfs -no-progress -d museum-runtime gizlet-runtime-1.sqfs lib/libraylib.so.600
+          ln -s libraylib.so.600 museum-runtime/lib/libraylib.so
+      - name: Build and verify the installable package
+        run: |
+          GIZLET_RAYLIB_LIB="$RUNNER_TEMP/museum-runtime/lib" ./scripts/dev.sh package
+          python3 scripts/verify.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: package
+    if: >-
+      !cancelled() && needs.package.result == 'success' && (
+        github.event_name == 'push'
+        || (github.event_name == 'workflow_dispatch' && inputs.pull_request_number == ''
+            && (github.ref_type == 'tag' || github.ref == 'refs/heads/main')))
+    permissions:
+      contents: write
+      id-token: write
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
+
+  finish:
+    if: always() && needs.start.outputs.run == 'true'
+    needs: [start, package]
+    permissions:
+      checks: write
+      contents: read
+      pull-requests: write
+    uses: gizlet/.github/.github/workflows/pr-check-finish.yml@latest
+    with:
+      check_run_id: ${{ needs.start.outputs.check_run_id }}
+      comment_id: ${{ needs.start.outputs.comment_id }}
+      result: ${{ needs.package.result }}

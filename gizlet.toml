@@ -5,7 +5,7 @@ kind = "app"
 category = "app"
 subcategories = ["launcher"]
 platform = "native"
-permissions = ["apps.read", "apps.launch", "system.open"]
+permissions = ["apps.read", "apps.launch"]
 runtime = 1
 license = "MIT"
 color = "#214D47"
@@ -14,11 +14,71 @@ pattern = "store/pattern.png"
 cover = "store/cover.jpg"
 description = "Take a cartridge off the shelf, turn it in the light, and launch an installed RAG game in dynamic HD-2D. Browse NES, GB, GBC and GBA collections in a gallery with its own score."
 
+screenshots = [
+  "store/screenshots/01-gallery.png",
+  "store/screenshots/02-inspect.png",
+  "store/screenshots/03-box.png",
+  "store/screenshots/04-wall.png",
+  "store/screenshots/05-catalog.png",
+  "store/screenshots/06-famicom.png",
+  "store/screenshots/07-settings.png",
+  "store/screenshots/08-advance.png",
+]
+
 [names]
 zh-CN = "口袋博物馆"
 
 [descriptions]
 zh-CN = "取下一盘卡带，转过来看看背标，按 A 进入 HD-2D 剧场。口袋博物馆把已安装的 RAG 游戏分成 FC / NES、GB、GBC 和 GBA 四个展厅，配有原创音乐与插卡拟音。"
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[controls]]
+button = "dpad"
+action = "Browse, navigate or rotate an exhibit"
+actions = { zh-CN = "浏览展品和菜单，细赏时转动卡带" }
+
+[[controls]]
+button = "a"
+action = "Insert cartridge, confirm or start the offline tour"
+actions = { zh-CN = "插入卡带、确认，空馆时进入导览" }
+
+[[controls]]
+button = "b"
+action = "Step back or leave the museum"
+actions = { zh-CN = "返回或离开展馆" }
+
+[[controls]]
+button = "x"
+action = "Pick up or put down an exhibit"
+actions = { zh-CN = "拿起或放回展品" }
+
+[[controls]]
+button = "y"
+action = "Switch between cartridge and retail box"
+actions = { zh-CN = "切换卡带和包装盒" }
+
+[[controls]]
+button = "l"
+action = "Previous hall or flip. L2 changes the layout"
+actions = { zh-CN = "上一展厅或翻面，L2 切换陈列方式" }
+
+[[controls]]
+button = "r"
+action = "Next hall or flip. R2 changes the lighting"
+actions = { zh-CN = "下一展厅或翻面，R2 切换灯光" }
+
+[[controls]]
+button = "select"
+action = "Toggle favorite"
+actions = { zh-CN = "收藏或取消收藏" }
+
+[[controls]]
+button = "start"
+action = "Open or close gallery settings"
+actions = { zh-CN = "开关展馆设置" }
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"

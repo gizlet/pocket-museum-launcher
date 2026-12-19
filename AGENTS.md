@@ -8,3 +8,5 @@ Keep the RAG-only launcher focused on the collection. See README.md for setup an
 * A push to main publishes the development channel via GitHub Actions. A matching version tag on main publishes stable. Keep gizlet.toml version plain. Raise it by PR after a stable tag. Update docs for behavior changes.
 
 Started with gizlet/skill at a4b8e6a.
+
+Checked against the custom launcher and release guides in gizlet/skill at e9c4763. The administrative host API is not available in the browser. See README.md for the desktop tour, screenshot capture and frame profiler.
