@@ -1,0 +1,26 @@
+id = "io.gizlet.pocket-museum-launcher"
+name = "Pocket Museum"
+version = "0.1.0"
+kind = "app"
+category = "app"
+subcategories = ["launcher"]
+platform = "native"
+permissions = ["apps.read", "apps.launch", "system.open"]
+runtime = 1
+license = "MIT"
+color = "#214D47"
+icon = "store/icon.png"
+pattern = "store/pattern.png"
+cover = "store/cover.jpg"
+description = "Take a cartridge off the shelf, turn it in the light, and launch an installed RAG game in dynamic HD-2D. Browse NES, GB, GBC and GBA collections in a gallery with its own score."
+
+[names]
+zh-CN = "口袋博物馆"
+
+[descriptions]
+zh-CN = "取下一盘卡带，转过来看看背标，按 A 进入 HD-2D 剧场。口袋博物馆把已安装的 RAG 游戏分成 FC / NES、GB、GBC 和 GBA 四个展厅，配有原创音乐与插卡拟音。"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/pocket-museum-launcher"
