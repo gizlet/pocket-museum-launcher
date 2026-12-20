@@ -1,6 +1,6 @@
 id = "io.gizlet.pocket-museum-launcher"
 name = "Pocket Museum"
-version = "0.1.2"
+version = "0.1.3"
 kind = "app"
 category = "app"
 subcategories = ["launcher"]
