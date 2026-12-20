@@ -325,7 +325,7 @@ dependencies = [
 
 [[package]]
 name = "pocket-museum-launcher"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "gizlet-device-input",
  "image",

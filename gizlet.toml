@@ -1,6 +1,6 @@
 id = "io.gizlet.pocket-museum-launcher"
 name = "Pocket Museum"
-version = "0.1.1"
+version = "0.1.2"
 kind = "app"
 category = "app"
 subcategories = ["launcher"]
@@ -42,8 +42,8 @@ actions = { zh-CN = "浏览展品和菜单，细赏时转动卡带" }
 
 [[controls]]
 button = "a"
-action = "Start, confirm or switch 2D / HD-2D in the tour"
-actions = { zh-CN = "启动或确认，导览试映时切换 2D 和 HD-2D" }
+action = "Start, check ROM, confirm or switch 2D / HD-2D in the tour"
+actions = { zh-CN = "启动、检查 ROM 或确认，导览试映时切换 2D 和 HD-2D" }
 
 [[controls]]
 button = "b"
@@ -52,8 +52,8 @@ actions = { zh-CN = "返回或离开展馆" }
 
 [[controls]]
 button = "x"
-action = "Pick up or put down an exhibit"
-actions = { zh-CN = "拿起或放回展品" }
+action = "Inspect or put down. In Link ROM, confirm an existing link"
+actions = { zh-CN = "拿起或放回展品，在 ROM 提示中确认已绑定" }
 
 [[controls]]
 button = "y"

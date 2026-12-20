@@ -1,5 +1,5 @@
 use super::archive;
-use crate::catalog::{Game, Platform};
+use crate::catalog::{Availability, Game, Platform};
 use serde_json::Value;
 use std::env;
 use std::fs;
@@ -156,6 +156,7 @@ impl Library {
             id: id.to_owned(),
             title: title.to_owned(),
             platform,
+            availability: availability(row, package.as_ref()),
             art: art.next(),
             alternative_art: art.collect(),
             subtitle: subtitle.to_owned(),
@@ -202,7 +203,86 @@ struct Package {
     manifest: Value,
 }
 
+/// The broker resolves bindings, removable media and hosted packs. An app
+/// never sees another game's local bindings or scans the player's storage.
+fn availability(row: &Value, package: Option<&Package>) -> Availability {
+    use Availability::*;
+    let confirmed = match row.get("playability") {
+        Some(v) if v == "offline" => return Offline,
+        Some(v) if v == "missing" => {
+            return if package.is_some_and(Package::has_bundled_entry) {
+                MissingData
+            } else {
+                MissingRom
+            };
+        }
+        Some(v) if v == "ready" => true,
+        Some(_) => return Unverified,
+        None => false,
+    };
+    let Some(package) = package else {
+        return if confirmed { Ready } else { Unverified };
+    };
+    // Old hosts omit playability. A local slot can be mounted at launch,
+    // even when there is no file at its mount point while browsing.
+    let required = package.manifest["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|slot| slot["required"] != false);
+    let mut deferred_entry = false;
+    let mut external_rom = false;
+    for slot in required {
+        let covers_entry = package.entry_in_slot(slot);
+        if !confirmed && slot["download"] == false {
+            // Older systems resolve the user's ROM only when starting RAG.
+            // Keep a separate confirmation just for these verified ROM slots.
+            if !covers_entry {
+                return Unverified;
+            }
+            external_rom = true;
+        }
+        deferred_entry |= covers_entry;
+    }
+    if external_rom {
+        ExternalRom
+    } else if (confirmed && deferred_entry) || package.has_bundled_entry() {
+        Ready
+    } else if deferred_entry {
+        Unverified
+    } else {
+        MissingRom
+    }
+}
+
 impl Package {
+    fn has_bundled_entry(&self) -> bool {
+        let path = self.manifest["payload"]
+            .as_str()
+            .unwrap_or_else(|| self.manifest["entry"].as_str().unwrap_or_default());
+        public_file(&self.dir, path).is_some_and(|(_, size)| size > 0)
+    }
+
+    fn entry_in_slot(&self, slot: &Value) -> bool {
+        let Some(entry) = self.entry().and_then(Path::to_str) else {
+            return false;
+        };
+        if !self.manifest["payload"].is_null() {
+            return false;
+        }
+        let mount = slot["mount"].as_str().unwrap_or_default();
+        match slot["kind"].as_str().unwrap_or("dir") {
+            "file" => entry == mount,
+            "dir" => {
+                mount.is_empty()
+                    || entry
+                        .strip_prefix(mount)
+                        .is_some_and(|s| s.starts_with('/'))
+            }
+            _ => false,
+        }
+    }
+
     fn entry(&self) -> Option<&Path> {
         let entry = self.manifest["entry"].as_str()?;
         relative(entry).then(|| Path::new(entry))

@@ -1,6 +1,6 @@
 use crate::{
     audio::Cue,
-    catalog::{Game, Platform},
+    catalog::{Availability, Game, Launch, Platform},
     controls::Press,
 };
 use gizlet_device_input::Button;
@@ -97,7 +97,8 @@ pub enum Source {
 pub enum Intent {
     #[default]
     Stay,
-    Launch,
+    Check,
+    Launch(Launch),
     Leave,
     Tour,
     Refresh,
@@ -138,6 +139,7 @@ pub struct Museum {
     pub zoom: f32,
     pub flip: f32,
     pub launch: Option<f32>,
+    pub rom_prompt: bool,
     pub message: Option<(String, f32)>,
     pub elapsed: f32,
     pub idle: f32,
@@ -178,6 +180,7 @@ impl Museum {
             zoom: 0.,
             flip: 0.,
             launch: None,
+            rom_prompt: false,
             message: None,
             elapsed: 0.,
             idle: 0.,
@@ -276,6 +279,37 @@ impl Museum {
     pub fn toast(&mut self, zh: &str, en: &str) {
         self.message = Some((self.tr(zh, en).to_string(), 1.65))
     }
+    pub fn report_availability(&mut self, status: Availability) {
+        let Some(&index) = self.items.get(self.cursor) else {
+            return;
+        };
+        self.games[index].availability = status;
+        let message = match status {
+            Availability::Ready => self.tr("ROM 已就绪", "ROM ready"),
+            Availability::MissingRom => self.tr(
+                "请在系统游戏详情里绑定 ROM",
+                "Link a ROM in the game's system details",
+            ),
+            Availability::MissingData => self.tr(
+                "请在系统游戏详情里补齐资源",
+                "Check required files in the game's system details",
+            ),
+            Availability::Offline => self.tr(
+                "请插回存有游戏的卡，再按确认",
+                "Reconnect storage and press confirm again",
+            ),
+            Availability::ExternalRom => {
+                self.rom_prompt = true;
+                self.message = None;
+                return;
+            }
+            Availability::Unverified => self.tr(
+                "无法确认 ROM，请从系统主页打开游戏",
+                "ROM unverified. Open the game from System Home",
+            ),
+        };
+        self.message = Some((message.into(), 3.));
+    }
     pub fn volume(&self) -> f32 {
         let base = self.prefs.music as f32 / 10.;
         if self.launch.is_some() || self.screening {
@@ -324,10 +358,34 @@ impl Museum {
         }
         out
     }
+    fn insert(&mut self) -> Outcome {
+        self.remember();
+        self.launch = Some(0.);
+        self.slide = 0.;
+        Outcome::cue(Cue::Tick)
+    }
     pub fn input(&mut self, press: Press, dt: f32, columns: usize) -> Outcome {
         use Button::*;
         if self.launch.is_some() {
             return Outcome::default();
+        }
+        if self.rom_prompt {
+            // Only an explicit, separate button can confirm a legacy binding.
+            match press.action {
+                Some(X)
+                    if self.source == Source::Library
+                        && self
+                            .selected()
+                            .is_some_and(|g| g.availability == Availability::ExternalRom) =>
+                {
+                    return self.insert();
+                }
+                Some(B) => {
+                    self.rom_prompt = false;
+                    return Outcome::cue(Cue::Back);
+                }
+                _ => return Outcome::default(),
+            }
         }
         if self.screening {
             match press.action {
@@ -467,18 +525,20 @@ impl Museum {
                     ..Outcome::default()
                 };
             }
+            A if self.source == Source::Library
+                && self
+                    .selected()
+                    .is_some_and(|g| g.availability != Availability::Ready) =>
+            {
+                // A status check never starts the insertion animation or hands off.
+                return Outcome {
+                    sound: Some(Cue::Tick),
+                    ..Outcome::command(Intent::Check)
+                };
+            }
             A => {
                 match self.source {
-                    Source::Library | Source::Tour => {
-                        self.remember();
-                        self.launch = Some(0.);
-                        self.slide = 0.;
-                        return Outcome {
-                            sound: Some(Cue::Tick),
-                            pulse: 0,
-                            ..Outcome::default()
-                        };
-                    }
+                    Source::Library | Source::Tour => return self.insert(),
                     Source::Preview => self.toast("试用模式仅供浏览", "Preview only"),
                     _ => self.toast("请开启启动权限", "Allow app launches"),
                 }
@@ -558,7 +618,12 @@ impl Museum {
                     self.idle = 0.;
                     return Outcome::default();
                 }
-                return Outcome::command(Intent::Launch);
+                let choice = if std::mem::take(&mut self.rom_prompt) {
+                    Launch::LinkedRom
+                } else {
+                    Launch::Play
+                };
+                return Outcome::command(Intent::Launch(choice));
             }
             if before < 0.57 && *progress >= 0.57 {
                 return Outcome {
@@ -655,7 +720,7 @@ mod tests {
             tap(&mut m, Right);
             let mut launches = 0;
             for _ in 0..80 {
-                if m.tick(0.016).intent == Intent::Launch {
+                if m.tick(0.016).intent == Intent::Launch(Launch::Play) {
                     launches += 1
                 }
             }
@@ -664,6 +729,54 @@ mod tests {
                 assert_eq!(m.cursor, 0)
             }
         }
+    }
+    #[test]
+    fn unavailable_games_can_be_inspected_and_favorited_without_insertion() {
+        use Availability::*;
+        for status in [MissingRom, MissingData, Offline, Unverified] {
+            for view in [View::Stage, View::Wall, View::List] {
+                let mut m = gallery(Source::Library);
+                m.prefs.view = view;
+                m.games[0].availability = status;
+                tap(&mut m, Select);
+                assert!(m.prefs.fav.contains(&m.games[0].id));
+                for inspect in [false, true] {
+                    m.inspect = inspect;
+                    assert_eq!(tap(&mut m, A), Intent::Check);
+                    assert!(m.launch.is_none());
+                    m.report_availability(status);
+                    assert!(m.message.is_some());
+                    assert_eq!(m.tick(1.).intent, Intent::Stay);
+                    assert_eq!(m.inspect, inspect);
+                }
+                m.report_availability(Ready);
+                assert!(m.launch.is_none());
+                tap(&mut m, A);
+                assert_eq!(m.tick(1.).intent, Intent::Launch(Launch::Play));
+            }
+        }
+    }
+    #[test]
+    fn legacy_binding_needs_a_separate_confirmation_each_time() {
+        let mut m = gallery(Source::Library);
+        m.games[0].availability = Availability::ExternalRom;
+        assert_eq!(tap(&mut m, A), Intent::Check);
+        m.report_availability(Availability::ExternalRom);
+        for button in [A, A, Right, Start, Select] {
+            assert_eq!(tap(&mut m, button), Intent::Stay);
+            assert!(m.launch.is_none() && m.rom_prompt);
+        }
+        assert_eq!(m.cursor, 0);
+        tap(&mut m, B);
+        assert!(!m.rom_prompt);
+        tap(&mut m, X);
+        assert!(m.inspect && m.launch.is_none());
+        assert_eq!(tap(&mut m, A), Intent::Check);
+        m.report_availability(Availability::ExternalRom);
+        tap(&mut m, X);
+        assert_eq!(m.tick(1.).intent, Intent::Launch(Launch::LinkedRom));
+        assert!(!m.rom_prompt);
+        assert_eq!(tap(&mut m, A), Intent::Check);
     }
     #[test]
     fn last_grid_row_and_smooth_flip() {
@@ -735,7 +848,7 @@ mod tests {
                     if let Some(c) = e.sound {
                         cues.push(format!("{c:?}"))
                     }
-                    if e.intent == Intent::Launch {
+                    if e.intent == Intent::Launch(Launch::Play) {
                         sent += 1
                     }
                 }

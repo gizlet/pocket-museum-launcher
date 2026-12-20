@@ -299,6 +299,7 @@ mod tests {
             title: "Test".into(),
             subtitle: String::new(),
             platform: crate::catalog::Platform::Gbc,
+            availability: crate::catalog::Availability::Ready,
             art: Some(PathBuf::from(format!("{serial}.png"))),
             alternative_art: Vec::new(),
             serial,

@@ -25,11 +25,39 @@ impl Platform {
     }
 }
 
+/// A shell is still a collectible, even when it cannot be played.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Availability {
+    Ready,
+    MissingRom,
+    MissingData,
+    Offline,
+    /// A verified ROM slot on a host that cannot report bindings.
+    ExternalRom,
+    Unverified,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Launch {
+    Play,
+    LinkedRom,
+}
+
+impl Launch {
+    pub fn accepts(self, status: Availability) -> bool {
+        matches!(
+            (self, status),
+            (Self::Play, Availability::Ready) | (Self::LinkedRom, Availability::ExternalRom)
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
     pub id: String,
     pub title: String,
     pub platform: Platform,
+    pub availability: Availability,
     pub art: Option<PathBuf>,
     pub alternative_art: Vec<PathBuf>,
     pub subtitle: String,
@@ -56,6 +84,7 @@ pub fn tour(assets: &Path, zh: bool) -> Vec<Game> {
         id: format!("tour:{key}"),
         title: if zh { cn } else { en }.to_owned(),
         platform,
+        availability: Availability::Ready,
         art: Some(assets.join("demo").join(format!("{key}.png"))),
         alternative_art: Vec::new(),
         subtitle: en.to_uppercase(),

@@ -7,7 +7,7 @@ mod proxy;
 #[cfg(test)]
 mod tests;
 
-use crate::catalog::{Game, Platform};
+use crate::catalog::{Availability, Game, Launch, Platform};
 use library::Library;
 use proxy::Proxy;
 use serde::Deserialize;
@@ -21,9 +21,34 @@ const MODE: &str = "--mode=hd2d-dynamic";
 const SETUP: &str = "Enable apps.read and apps.launch in Permissions or set Pocket Museum as Home";
 const UNAVAILABLE: &str = "This RAG game is no longer available";
 
+#[derive(Debug)]
+pub enum HostError {
+    Blocked(Availability),
+    Other(String),
+}
+
+impl From<String> for HostError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blocked(status) => write!(f, "Game unavailable ({status:?})"),
+            Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+
 pub enum Handoff {
     Exit,
-    Secondary(String),
+    Secondary {
+        id: String,
+        platform: Platform,
+        choice: Launch,
+    },
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -128,7 +153,9 @@ impl Host {
                 if !self.hello.has("apps.read") {
                     return Err(SETUP.into());
                 }
-                let mut reply = proxy.call("apps.list", json!({}))?;
+                let mut reply = proxy
+                    .call("apps.list", json!({}))
+                    .map_err(|e| e.to_string())?;
                 let Some(Value::Array(rows)) = reply.get_mut("apps").map(Value::take) else {
                     return Err("Invalid apps.list response".into());
                 };
@@ -148,41 +175,63 @@ impl Host {
         Ok(games)
     }
 
-    pub fn launch(&mut self, game: &Game) -> Result<Handoff, String> {
+    /// Re-read one approved game. Binding a ROM, pulling a card or replacing a
+    /// package can change readiness without changing the game ID or version.
+    pub fn check(&mut self, game: &Game) -> Result<Availability, HostError> {
+        if !self.can_launch() {
+            return Err(HostError::Other(SETUP.into()));
+        }
+        if self.listed.get(&game.id) != Some(&game.platform) {
+            return Err(HostError::Other(UNAVAILABLE.into()));
+        }
+        let current = match &mut self.connection {
+            Connection::Socket(proxy) => {
+                let mut reply = proxy.call("apps.get", json!({ "id": game.id }))?;
+                reply.get_mut("app").map(Value::take).unwrap_or_default()
+            }
+            Connection::Secondary => secondary_rows(&cli_output(&["list"])?)
+                .into_iter()
+                .find(|row| row["id"] == game.id)
+                .ok_or(UNAVAILABLE.to_owned())?,
+        };
+        if current["id"] != game.id {
+            return Err(HostError::Other(UNAVAILABLE.into()));
+        }
+        self.library
+            .game(&current, game.serial)
+            .filter(|g| g.platform == game.platform)
+            .map(|g| g.availability)
+            .ok_or_else(|| HostError::Other(UNAVAILABLE.into()))
+    }
+
+    pub fn launch(&mut self, game: &Game, choice: Launch) -> Result<Handoff, HostError> {
         if self.should_exit() {
             return Ok(Handoff::Exit);
         }
-        if !self.can_launch() {
-            return Err(SETUP.into());
+        if !choice.accepts(game.availability) {
+            return Err(HostError::Blocked(game.availability));
         }
-        if self.listed.get(&game.id) != Some(&game.platform) {
-            return Err(UNAVAILABLE.into());
-        }
-        let Connection::Socket(proxy) = &mut self.connection else {
-            // The caller releases DRM and audio before invoking run_secondary.
-            return Ok(Handoff::Secondary(game.id.clone()));
-        };
         // A session.handoff may arrive while we wait for either RPC response.
-        let result = Self::launch_with_proxy(proxy, &self.library, game);
-        if result.is_err() && proxy.should_exit() {
+        let result = self.launch_checked(game, choice);
+        if result.is_err() && self.should_exit() {
             return Ok(Handoff::Exit);
         }
         result
     }
 
-    fn launch_with_proxy(
-        proxy: &mut Proxy,
-        library: &Library,
-        game: &Game,
-    ) -> Result<Handoff, String> {
-        // An install can replace the runner under the same ID while we are browsing.
-        let current = proxy.call("apps.get", json!({ "id": game.id }))?;
-        let app = &current["app"];
-        if app["id"] != game.id
-            || library.game(app, game.serial).map(|g| g.platform) != Some(game.platform)
-        {
-            return Err(UNAVAILABLE.into());
+    fn launch_checked(&mut self, game: &Game, choice: Launch) -> Result<Handoff, HostError> {
+        let status = self.check(game)?;
+        if !choice.accepts(status) {
+            return Err(HostError::Blocked(status));
         }
+        let Connection::Socket(proxy) = &mut self.connection else {
+            // The caller releases DRM and audio before invoking run_secondary.
+            return Ok(Handoff::Secondary {
+                id: game.id.clone(),
+                platform: game.platform,
+                choice,
+            });
+        };
         let reply = proxy.call("apps.launch", json!({ "id": game.id, "args": [MODE] }))?;
         if reply["handoff"]
             .as_str()
@@ -190,18 +239,20 @@ impl Host {
         {
             Ok(Handoff::Exit)
         } else {
-            Err("Missing launch handoff".into())
+            Err(HostError::Other("Missing launch handoff".into()))
         }
     }
 
-    pub fn run_secondary(id: &str) -> Result<(), String> {
+    pub fn run_secondary(id: &str, platform: Platform, choice: Launch) -> Result<(), String> {
         // Recheck both the active profile and the installed package after closing the window.
         let hello = secondary_hello()?;
         let library = Library::new(hello.profile["language"].as_str());
-        if !secondary_rows(&cli_output(&["list"])?)
-            .iter()
-            .any(|row| row["id"] == id && library.game(row, 1).is_some())
-        {
+        if !secondary_rows(&cli_output(&["list"])?).iter().any(|row| {
+            row["id"] == id
+                && library
+                    .game(row, 1)
+                    .is_some_and(|g| g.platform == platform && choice.accepts(g.availability))
+        }) {
             return Err(UNAVAILABLE.into());
         }
         // `gizlet run ID [ARGS]` supplies the runner separator itself. Stream child logs.

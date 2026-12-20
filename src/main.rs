@@ -11,9 +11,10 @@ mod theater;
 mod ui;
 
 use audio::Audio;
+use catalog::Availability;
 use controls::Pad;
 use gizlet_device_input::{Button, Input};
-use host::{Handoff, Host};
+use host::{Handoff, Host, HostError};
 use raylib_sys as rl;
 use state::{Intent, Museum, Prefs, Source, Theme, View};
 use std::{
@@ -255,6 +256,33 @@ fn capture(
         m.launch = None;
         m.prefs.still = true;
         m.source = Source::Library;
+        m.games[0].availability = Availability::MissingRom;
+        m.games[1].availability = Availability::Offline;
+        m.games[2].availability = Availability::ExternalRom;
+        m.games[3].availability = Availability::MissingData;
+        save("missing-rom", m)?;
+        m.report_availability(Availability::MissingRom);
+        save("rom-help", m)?;
+        m.message = None;
+        m.prefs.view = View::Wall;
+        save("rom-wall", m)?;
+        m.cursor = 1;
+        m.prefs.view = View::List;
+        save("rom-list", m)?;
+        m.cursor = 2;
+        m.inspect = true;
+        m.report_availability(Availability::ExternalRom);
+        save("rom-external", m)?;
+        m.rom_prompt = false;
+        m.report_availability(Availability::Unverified);
+        save("rom-check", m)?;
+        m.inspect = false;
+        m.message = None;
+        m.cursor = 0;
+        m.prefs.view = View::Stage;
+        for game in &mut m.games {
+            game.availability = Availability::Ready;
+        }
         m.games[0].title =
             "Starbound Tales · The Forgotten Observatory Beyond the Cloud Mountains".into();
         save("long-still", m)?;
@@ -439,7 +467,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         }
         let key = m.input(press, dt, columns);
         let time = m.tick(dt);
-        if time.intent != Intent::Launch {
+        if time.intent == Intent::Stay {
             audio.mix(m.volume(), m.prefs.fx)
         }
         for signal in [key, time] {
@@ -450,7 +478,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                 input.rumble(0.21, 0.36, signal.pulse)
             }
         }
-        let intent = if time.intent == Intent::Launch {
+        let intent = if time.intent != Intent::Stay {
             time.intent
         } else {
             key.intent
@@ -460,12 +488,22 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
             persist(&mut m, opts.save.as_deref())
         }
         match intent {
-            Intent::Launch => {
+            Intent::Check | Intent::Launch(_) => {
                 if let (Some(h), Some(g)) = (host.as_mut(), m.selected()) {
-                    match h.launch(g) {
-                        Ok(handoff) => break handoff,
+                    let result = if let Intent::Launch(choice) = intent {
+                        match h.launch(g, choice) {
+                            Ok(handoff) => break handoff,
+                            Err(error) => Err(error),
+                        }
+                    } else {
+                        h.check(g)
+                    };
+                    match result {
+                        Ok(status) | Err(HostError::Blocked(status)) => {
+                            m.report_availability(status)
+                        }
                         Err(e) => {
-                            eprintln!("Launch: {e}");
+                            eprintln!("Game: {e}");
                             m.toast("请检查启动权限和游戏", "Check game and permissions");
                         }
                     }
@@ -556,11 +594,15 @@ fn main() -> Result<(), String> {
     while !QUIT.load(Ordering::Relaxed) {
         match session(&opts, failed)? {
             Handoff::Exit => break,
-            Handoff::Secondary(id) => {
+            Handoff::Secondary {
+                id,
+                platform,
+                choice,
+            } => {
                 if QUIT.load(Ordering::Relaxed) {
                     break;
                 }
-                failed = Host::run_secondary(&id)
+                failed = Host::run_secondary(&id, platform, choice)
                     .map_err(|e| eprintln!("Secondary launch: {e}"))
                     .is_err();
             }
