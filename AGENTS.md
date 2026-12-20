@@ -10,3 +10,5 @@ Keep the RAG-only launcher focused on the collection. See README.md for setup an
 Started with gizlet/skill at a4b8e6a.
 
 Checked against the custom launcher and release guides in gizlet/skill at e9c4763. The administrative host API is not available in the browser. See README.md for the desktop tour, screenshot capture and frame profiler.
+
+At 640×480 the selected title uses 42 logical pixels and controls use 19–23. Keep instructions contextual. Check `--proof DIR --lang zh-CN --size 640x480`, English, A/B swap, reduced motion and a wide view after changing the UI. The tour must never send demo IDs to the host or ask to read saves.

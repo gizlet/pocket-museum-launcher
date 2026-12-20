@@ -22,7 +22,7 @@ SHAPES = {
     'gbc': (684, 84, (62, 174, 476, 425, 16)),
     'gba': (357, 84, (77, 99, 446, 222, 12)),
     'fc': (390, 92, (45, 59, 510, 275, 12)),
-    'nes': (660, 84, (219, 39, 328, 442, 6)),
+    'nes': (660, 84, (190, 39, 368, 451, 8)),
     'box': (732, 132, (21, 58, 558, 636, 4)),
 }
 GOLD = '#dfb56e'
@@ -106,22 +106,10 @@ class Panel:
     def star(self, x, y, r, color):
         self.pen.polygon([(x, y - r), (x + 3, y - 3), (x + r, y), (x + 3, y + 3), (x, y + r), (x - 3, y + 3), (x - r, y), (x - 3, y - 3)], color)
 
-    def paper(self, frame):
+    def mount(self, frame):
+        # Both the installed cover and the miniature are separate print meshes.
         x, y, w, h, r = frame
-        self.rect(x, y, w, h, ['#f8f3dc', '#fff8dc', '#e5cea2'], r)
-        # Guilloche lines surround the accession number on an unillustrated card.
-        for i in range(20):
-            self.pen.line([(x + u, y + h * (.56 + i * .012 + .045 * math.sin(.025 * u + .2 * i))) for u in range(0, w, 3)], '#b5814035')
-        top = int(.18 * h)
-        self.rect(x, y, w, top, '#173c38', r)
-        self.rect(x, y + top - r, w, r, '#173c38')
-        self.rect(x, y + top, w, 4, GOLD)
-        self.text(x + w // 2, y + top // 2, 'P O C K E T   M U S E U M', min(27, round(top * .5), w // 14), CREAM)
-        for u in (x + 23, x + w - 23):
-            self.star(u, y + top // 2, 10, GOLD)
-        self.rect(x + 10, y + 9, w - 20, h - 18, '#a7793f92', 5, 2)
-        self.rect(x + 24, y + round(.78 * h), w - 48, 2, '#ac7947')
-        self.barcode(x + round(.62 * w), y + round(.83 * h), round(.3 * w), round(.08 * h))
+        self.rect(x, y, w, h, INK, r)
 
 
 def board():
@@ -182,28 +170,27 @@ def shell(kind, back):
             p.inset(73, y - 5, 454, height + 10, 10)
             p.rect(78, y, 444, height, ['#293132', '#13191e'], 8)
             p.rect(84, y + 6, 432, height - 12, '#debd83', 5, 2)
-            p.text(300, y + height * .22, 'P O C K E T   M U S E U M', 22 if short else 25, GOLD)
-            p.text(300, y + height * .81, 'KEEP DRY     /     DO NOT BEND', 16 if short else 19, CREAM)
+            p.rect(148, y + round(height * .595), 304, 3, '#d0a464')
             for x in (103, 497):
-                p.star(x, y + height // 2, 9, GOLD)
+                p.star(x, y + height // 2, 11, GOLD)
             if not short:
                 for row in range(4):
                     p.rect(78, 60 + 16 * row, 444, 9, [79, 137, 227], 4)
                 for x in (95, 488):
                     p.inset(x, 485, 17, 107, 5)
-            p.pins(69, h - 24, 462, 25)
+            p.pins(69, h - 29, 462, 30)
         p.screw(300, h - 62)
         if kind in ('nes', 'fc'):
             for x in (51, 549):
                 p.screw(x, 50)
     else:
         if kind in ('gbc', 'gb', 'gba'):
-            cy, height, size = (43, 46, 32) if short else (99, 87, 45)
+            cy, height, size = (42, 53, 38) if short else (99, 87, 51)
             p.inset(91, cy - height // 2, 418, height, height // 2)
             for x in (12, 521):
                 for j in range(3 if short else 5):
                     p.rect(x, cy + (j - (1 if short else 2)) * (12 if short else 17) - 4, 67, 10, [69, 101, 183, 225], 4)
-            for dy, color in [(3, 221), (-1, 45), (0, 72)]:
+            for dy, color in [(4, 235), (-2, 45), (0, 67)]:
                 p.text(300, cy + dy, 'POCKET  ' + kind.upper(), size, color, True)
             if kind == 'gb':
                 p.rect(513, 0, 87, 64, 174)
@@ -213,21 +200,21 @@ def shell(kind, back):
             for x in (15, 570):
                 p.inset(x, 61, 15, 261, 6)
         if kind == 'nes':
-            p.inset(58, 13, 124, 620, 8)
-            p.rect(61, 16, 118, 614, 66, 6)
+            p.inset(45, 13, 119, 620, 8)
+            p.rect(48, 16, 113, 614, 66, 6)
             for j in range(20):
-                p.rect(63, 20 + j * 30, 114, 25, [219, 181, 129, 96], 3)
+                p.rect(50, 20 + j * 30, 109, 25, [219, 181, 129, 96], 3)
         x, y, w, height, r = frame
         p.inset(x - 11, y - 9, w + 22, height + 19, r + 8)
-        p.rect(x - 6, y - 5, w + 12, height + 11, ['#473316', '#f0ce84', '#915a2d', '#fce1a7'], r + 4)
+        p.rect(x - 7, y - 6, w + 14, height + 13, ['#473316', '#f0ce84', '#915a2d', '#fce1a7'], r + 4)
         p.rect(x - 3, y - 2, w + 6, height + 5, '#36291d', r + 2)
-        p.paper(frame)
+        p.mount(frame)
         if kind != 'gba':
             center = y + height + (h - y - height) * .48
             for dy, color in [(3, '#ffffff94'), (0, '#00000080')]:
                 p.pen.polygon([(278, center - 7 + dy), (322, center - 7 + dy), (300, center + 12 + dy)], color)
         if short:
-            p.pins(71, h - 11, 458, 13)
+            p.pins(71, h - 17, 458, 19)
     if kind == 'gbc':
         a = Image.new('L', (600, h), 255)
         brush = ImageDraw.Draw(a)
@@ -247,19 +234,20 @@ def carton(back):
     p = Panel(600, 732, ('#183d3c', '#10292e', '#15242b'))
     if back:
         p.rect(17, 15, 566, 701, GOLD, 3, 2)
-        p.text(300, 55, 'P O C K E T    M U S E U M', 24, GOLD)
+        p.text(300, 55, 'POCKET MUSEUM', 35, GOLD)
         p.rect(41, 93, 518, 303, GOLD, 5, 2)
-        p.paper((45, 97, 510, 295, 3))
+        p.mount((45, 97, 510, 295, 3))
         p.rect(44, 560, 511, 2, GOLD)
         p.rect(353, 594, 198, 90, CREAM, 2)
         p.barcode(366, 604, 172, 68)
-        p.text(188, 655, 'ARCHIVE   EDITION', 22, GOLD)
+        p.star(64, 639, 14, GOLD)
     else:
-        p.paper(SHAPES['box'][2])
+        p.mount(SHAPES['box'][2])
         p.rect(17, 54, 566, 644, GOLD, 5, 2)
-        p.text(372, 29, 'P O C K E T   M U S E U M', 19, CREAM)
-        for x in (197, 547):
-            p.star(x, 29, 9, GOLD)
+        for x in (158, 442):
+            p.star(x, 29, 12, GOLD)
+        for x in (35, 467):
+            p.rect(x, 28, 98, 3, GOLD)
         p.rect(45, 713, 510, 2, GOLD)
         for x, color in [(3, '#00000091'), (7, '#ffffff50'), (12, '#00000040')]:
             p.rect(x, 0, 4, 732, color)
@@ -280,7 +268,7 @@ def edges(kind, h, d):
         for p in (base, top):
             p.rect(0, 0, 600, d, ['#183936', '#1d4641'])
             p.rect(8, 8, 584, d - 16, GOLD, 3, 2)
-            p.text(300, d // 2, 'P O C K E T    M U S E U M', 29, CREAM)
+            p.text(300, d // 2, 'POCKET MUSEUM', 44, CREAM)
             p.rect(14, d - 18, 572, 3, '#081914')
     else:
         for j in range(6):
@@ -291,7 +279,7 @@ def edges(kind, h, d):
         side.rect(d // 2 + 2, 0, 2, h, '#ffffff75')
         top.rect(0, d // 2 - 2, 600, 4, [77, 132, 221])
         base.rect(31, 10, 538, d - 20, [11, 35, 16], 6)
-        base.pins(52, d // 2 - 12, 496, 24)
+        base.pins(52, d // 2 - 16, 496, 32)
     return side.image, base.image, top.image
 
 
@@ -307,7 +295,10 @@ def paint(kind, h, d):
         atlas.paste(board(), (w, 0))
     # Use the same random grain every build. Leave enough contrast to survive a mip level.
     arr = np.array(atlas)
-    noise = np.random.default_rng(h).normal(0, 2.1, (atlas.height, atlas.width, 1))
+    noise = np.random.default_rng(h).normal(0, 1.8, (atlas.height, atlas.width, 1))
+    # Omit grain from the substrate that is always covered by the print.
+    x, y, width, height, _ = SHAPES[kind][2]
+    noise[y:y + height, x:x + width] = 0
     arr[:, :, :3] = np.clip(arr[:, :, :3].astype('float32') + noise, 0, 255)
     texture = Image.fromarray(arr)
     if not acrylic:

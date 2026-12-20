@@ -185,7 +185,115 @@ fn prefers_art_from_the_game_and_rejects_escaping_paths() {
     let mut row = app();
     row["icon_path"] = json!(icon);
     row["cover_path"] = json!(outside);
-    assert_eq!(f.lib.game(&row, 1).unwrap().art.unwrap(), outside);
+    assert_eq!(f.lib.game(&row, 1).unwrap().art.unwrap(), icon);
+    let approved = f.dir.join("box.jpeg");
+    fs::write(&approved, [5]).unwrap();
+    row["cover_path"] = json!(approved);
+    let game = f.lib.game(&row, 1).unwrap();
+    assert_eq!(game.art.as_ref(), Some(&approved));
+    assert_eq!(game.alternative_art, [icon]);
+}
+
+#[test]
+fn verified_package_candidates_preserve_order_and_defer_screenshot_discovery() {
+    let f = Fixture::new();
+    let mut meta = manifest();
+    meta["cover"] = "box.jpg".into();
+    meta["screenshots"] = json!([
+        "screenshots/02.WEBP",
+        "screenshots/02.WEBP",
+        "../outside.png",
+        "/image.png"
+    ]);
+    f.manifest(&meta);
+    let shots = f.dir.join("screenshots");
+    fs::create_dir(&shots).unwrap();
+    let primary = f.dir.join("box.jpg");
+    let fallback = f.dir.join("cover.png");
+    let shot = shots.join("02.WEBP");
+    let icon = f.dir.join("icon.png");
+    for path in [&primary, &fallback, &shot, &icon, &shots.join("01.png")] {
+        fs::write(path, [1]).unwrap();
+    }
+    let mut current = app();
+    current["icon_path"] = json!(icon);
+    for row in [cli_row(), current] {
+        let game = f.lib.game(&row, 1).unwrap();
+        assert_eq!(game.art.as_ref(), Some(&primary));
+        assert_eq!(
+            game.alternative_art,
+            [
+                fallback.as_path(),
+                shot.as_path(),
+                shots.as_path(),
+                icon.as_path()
+            ]
+        );
+    }
+}
+
+#[test]
+fn host_icon_is_usable_without_a_manifest_but_sibling_art_is_not_discovered() {
+    let f = Fixture::new();
+    let mut row = app();
+    assert!(f.lib.game(&row, 1).unwrap().art.is_none());
+    let icon = f.dir.join("approved.png");
+    let cover = f.dir.join("cover.png");
+    fs::write(&icon, [1]).unwrap();
+    fs::write(&cover, [2]).unwrap();
+    fs::create_dir(f.dir.join("screenshots")).unwrap();
+    row["icon_path"] = json!(icon);
+    row["cover_path"] = json!(cover);
+    let game = f.lib.game(&row, 1).unwrap();
+    assert_eq!(game.art, Some(icon));
+    assert!(game.alternative_art.is_empty());
+    row["icon_path"] = json!(f.dir.join("../").join(ID).join("approved.png"));
+    assert!(f.lib.game(&row, 1).unwrap().art.is_none());
+    row["icon_path"] = json!("icon.png");
+    assert!(f.lib.game(&row, 1).unwrap().art.is_none());
+}
+
+#[test]
+fn screenshot_links_and_mismatched_packages_never_supply_inferred_images() {
+    let f = Fixture::new();
+    let outside = f.lib.root.join("other.package");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("shot.png"), [1]).unwrap();
+    std::os::unix::fs::symlink(&outside, f.dir.join("screenshots")).unwrap();
+    let mut meta = manifest();
+    fs::create_dir(f.dir.join(".gizlet")).unwrap();
+    fs::write(f.dir.join(".gizlet/hidden.png"), [3]).unwrap();
+    meta["screenshots"] = json!([
+        "screenshots/shot.png",
+        "../other.package/shot.png",
+        ".gizlet/hidden.png"
+    ]);
+    f.manifest(&meta);
+    assert!(f.lib.game(&app(), 1).unwrap().art.is_none());
+    let mut row = app();
+    row["icon_path"] = json!(f.dir.join("screenshots/shot.png"));
+    assert!(f.lib.game(&row, 1).unwrap().art.is_none());
+    meta["id"] = "dev.unlisted.other".into();
+    f.manifest(&meta);
+    fs::write(f.dir.join("cover.png"), [2]).unwrap();
+    assert!(f.lib.game(&app(), 1).unwrap().art.is_none());
+}
+
+#[test]
+fn renamed_package_uses_the_public_folder_identified_by_the_host() {
+    let f = Fixture::new();
+    f.manifest(&manifest());
+    let renamed = f.lib.root.join("Library item");
+    fs::rename(&f.dir, &renamed).unwrap();
+    let icon = renamed.join("icon.png");
+    let shots = renamed.join("screenshots");
+    fs::create_dir(&shots).unwrap();
+    fs::write(&icon, [3]).unwrap();
+    let mut row = cli_row();
+    row["icon_path"] = json!(icon);
+    let game = f.lib.game(&row, 1).unwrap();
+    assert_eq!(game.art, Some(shots));
+    assert_eq!(game.alternative_art, [icon]);
 }
 
 // The launcher only inspects directory metadata. The body is an opaque test byte.

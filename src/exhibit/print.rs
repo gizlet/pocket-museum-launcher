@@ -1,13 +1,14 @@
 //! Layout runs on a cache miss. The GPU samples both the supplied font atlas
 //! and cover directly, so turning a cartridge never rasterizes text or art.
 
+mod scenery;
+
 use super::{Shape, geometry::Vertex};
 use crate::catalog::Game;
 use raylib_sys as rl;
 
 const GOLD: u32 = 0xffda93;
 const CREAM: u32 = 0xfff0ca;
-const INK: u32 = 0x201e1b;
 
 #[derive(Clone, Copy)]
 enum Face {
@@ -35,36 +36,29 @@ impl Page {
         Vertex::new(self.shape, p, n, uv, material)
     }
 
-    fn cover(&mut self, face: Face, [x, y, w, h, r]: [f32; 5], art: (i32, i32)) {
-        // Centre crop keeps the illustration's aspect on the shallow GBA
-        // label and on the square retail sleeve.
-        let ratio = w / h
-            * if self.shape == Shape::SquareBox {
-                732. / 612.
-            } else {
-                1.
-            }
-            * art.1 as f32
-            / art.0 as f32;
-        let su = ratio.min(1.);
-        let sv = ratio.recip().min(1.);
-        let corner = |a: f32, b: f32| {
-            let u = (a - x) / w;
-            let v = (b - y) / h;
-            let fade = if matches!(face, Face::Front) {
-                0.96
-            } else {
-                0.
-            };
-            self.vertex(
-                face,
-                a,
-                b,
-                [0.5 + (u - 0.5) * su, 0.44 + (v - 0.44) * sv],
-                [u, v, fade, 2.],
-            )
+    // The GBA sleeve uses the same unrolled stock as the portrait sleeve
+    // with a shorter fold. Work in physical proportions for both the artwork
+    // and the miniature (the sun should be circular on either one).
+    fn aspect(&self, [_, _, w, h, _]: [f32; 5]) -> f32 {
+        let stretch = if self.shape.boxed() {
+            732. / self.shape.height()
+        } else {
+            1.
         };
-        let centre = corner(x + w * 0.5, y + h * 0.5);
+        w / h * stretch
+    }
+
+    fn panel(
+        &mut self,
+        face: Face,
+        [x, y, w, h, r]: [f32; 5],
+        paint: impl Fn(f32, f32) -> ([f32; 2], [f32; 4]),
+    ) {
+        let vertex = |a: f32, b: f32| {
+            let (uv, material) = paint((a - x) / w, (b - y) / h);
+            self.vertex(face, a, b, uv, material)
+        };
+        let centre = vertex(x + w * 0.5, y + h * 0.5);
         let mut edge = Vec::with_capacity(20);
         for (cx, cy, start) in [
             (x + r, y + r, 180.),
@@ -74,7 +68,7 @@ impl Page {
         ] {
             for j in 0..=4 {
                 let (sin, cos) = (start + j as f32 * 22.5).to_radians().sin_cos();
-                edge.push(corner(cx + r * cos, cy + r * sin));
+                edge.push(vertex(cx + r * cos, cy + r * sin));
             }
         }
         for (&a, &b) in edge.iter().zip(edge.iter().cycle().skip(1)) {
@@ -82,30 +76,71 @@ impl Page {
         }
     }
 
-    fn title(&mut self, frame: [f32; 5], name: &str, illustrated: bool) {
-        let [x, y, w, h, _] = frame;
-        let (first, second) = title_lines(name);
-        let (baseline, step, size, color) = match (illustrated, second.is_some()) {
-            (true, false) => (0.795, 0., 0.16, CREAM),
-            (true, true) => (0.68, 0.14, 0.112, CREAM),
-            (false, false) => (0.43, 0., 0.2, INK),
-            (false, true) => (0.345, 0.158, 0.13, INK),
+    fn cover(&mut self, face: Face, frame: [f32; 5], art: (i32, i32)) {
+        let [x, y, w, h, r] = frame;
+        let ratio = self.aspect(frame) * art.1 as f32 / art.0 as f32;
+        let fade = if matches!(face, Face::Front) {
+            0.93
+        } else {
+            0.
+        };
+        let sample = |u: f32, v: f32| {
+            // Never sample a wrapped edge of the caller's texture, even for
+            // a 1-pixel axis or a scan with contrasting edge colours.
+            let texel = |p: f32, size: i32| {
+                let pad = 0.5 / size as f32;
+                p.clamp(pad, 1. - pad)
+            };
+            [texel(u, art.0), texel(v, art.1)]
+        };
+        let crop = ratio.min(ratio.recip());
+        let matte = crop < 0.48;
+        self.panel(face, frame, |u, v| {
+            let uv = sample(
+                0.5 + (u - 0.5) * ratio.min(1.),
+                0.43 + (v - 0.43) * ratio.recip().min(1.),
+            );
+            (uv, [if matte { 0.24 } else { 1. }, v, fade, 2.])
+        });
+        // When filling the label would discard most of a scan, mount the
+        // complete image on top of a subdued crop. Preserve its exact aspect.
+        if matte {
+            let width = w * ratio.recip().min(1.);
+            let height = h * ratio.min(1.);
+            let offset = (h - height) * 0.39;
+            let inset = [
+                x + (w - width) * 0.5,
+                y + offset,
+                width,
+                height,
+                r.min(width.min(height) * 0.05),
+            ];
+            self.panel(face, inset, |u, v| {
+                (sample(u, v), [1., (offset + v * height) / h, fade, 2.])
+            });
+        }
+    }
+
+    fn title(&mut self, [x, y, w, h, _]: [f32; 5], name: &str) {
+        let (first, second) = title_lines(name, w / h > 1.5);
+        let (baseline, step, size) = if second.is_some() {
+            (0.69, 0.18, 0.14)
+        } else {
+            (0.79, 0., 0.235)
         };
         let cx = x + w * 0.5;
-        let width = w * if illustrated { 0.897 } else { 0.85 };
-        let height = (h * size).min(w * 0.155);
+        let width = w * 0.9;
+        let height = (h * size).min(w * 0.198);
         for (index, text) in [Some(first), second].into_iter().flatten().enumerate() {
             let cy = y + h * (baseline + index as f32 * step);
-            if illustrated {
-                self.text(
-                    Face::Front,
-                    [cx, cy + 3., width, height],
-                    text,
-                    0x180f0c,
-                    false,
-                );
-            }
-            self.text(Face::Front, [cx, cy, width, height], text, color, false);
+            self.text(
+                Face::Front,
+                [cx, cy + 4., width, height],
+                text,
+                0x140f15,
+                false,
+            );
+            self.text(Face::Front, [cx, cy, width, height], text, CREAM, false);
         }
     }
 
@@ -198,9 +233,16 @@ fn compact(title: &str) -> String {
 
 // Prefer a word boundary near the centre. CJK and other unspaced names
 // break between complete characters, with two rows for wider inscriptions.
-fn title_lines(name: &str) -> (&str, Option<&str>) {
+fn title_lines(name: &str, wide: bool) -> (&str, Option<&str>) {
     let count = name.chars().count();
-    if count <= if name.is_ascii() { 16 } else { 9 } {
+    // Splitting a short name on a shallow GBA/FC label shrinks the type.
+    let limit = match (name.is_ascii(), wide) {
+        (true, true) => 17,
+        (true, false) => 11,
+        (false, true) => 8,
+        (false, false) => 6,
+    };
+    if count <= limit {
         return (name, None);
     }
     let (_, (index, _)) = name
@@ -212,6 +254,16 @@ fn title_lines(name: &str) -> (&str, Option<&str>) {
         .unwrap();
     let (left, right) = name.split_at(index);
     (left.trim_end(), Some(right.trim_start()))
+}
+
+fn front(shape: Shape) -> [f32; 5] {
+    match shape {
+        Shape::Gb | Shape::Gbc => [62., 174., 476., 425., 16.],
+        Shape::Gba => [77., 99., 446., 222., 12.],
+        Shape::Fc => [45., 59., 510., 275., 12.],
+        Shape::Nes => [190., 39., 368., 451., 8.],
+        Shape::Box | Shape::SquareBox => [21., 58., 558., 636., 4.],
+    }
 }
 
 pub(super) fn layout(
@@ -226,93 +278,56 @@ pub(super) fn layout(
         shape,
         font,
     };
-    let frame = match shape {
-        Shape::Gb | Shape::Gbc => [62., 174., 476., 425., 16.],
-        Shape::Gba => [77., 99., 446., 222., 12.],
-        Shape::Fc => [45., 59., 510., 275., 12.],
-        Shape::Nes => [219., 39., 328., 442., 6.],
-        Shape::Box | Shape::SquareBox => [21., 58., 558., 636., 4.],
-    };
-    let [x, y, w, h, _] = frame;
+    let frame = front(shape);
     let family = match shape {
         Shape::Fc => "FC",
         Shape::Nes => "NES",
         _ => game.platform.label(),
     };
     let serial = format!("PM {:03}", game.serial);
-    let number = format!("{family}   /   {serial}");
+    let number = format!("{family}  /  {serial}");
     let title = compact(&game.title);
-    let sub = if game.subtitle.is_empty() || game.subtitle.eq_ignore_ascii_case(&game.title) {
-        family.to_string()
-    } else {
-        compact(&game.subtitle)
-    };
-    let cx = x + w * 0.5;
-    if let Some(size) = art {
-        page.cover(Front, frame, size);
-        let name = if title.is_ascii() {
-            title.to_ascii_uppercase()
-        } else {
-            title.clone()
-        };
-        page.title(frame, &name, true);
-        page.text(
-            Front,
-            [cx, y + h * 0.93, w * 0.83, (h * 0.065).min(w * 0.05)],
-            &number,
-            GOLD,
-            false,
-        );
-    } else {
-        page.title(frame, &title, false);
-        page.text(
-            Front,
-            [cx, y + h * 0.665, w * 0.84, (h * 0.085).min(w * 0.058)],
-            &sub,
-            0x785831,
-            false,
-        );
-        page.text(
-            Front,
-            [
-                x + w * 0.327,
-                y + h * 0.87,
-                w * 0.50,
-                (h * 0.075).min(w * 0.046),
-            ],
-            &number,
-            INK,
-            false,
-        );
-    }
-    if shape.boxed() {
-        page.text(Front, [99., 29., 146., 23.], family, GOLD, false);
+    let picture = |page: &mut Page, face, frame| {
         if let Some(size) = art {
-            page.cover(Back, [45., 97., 510., 295., 3.], size);
+            page.cover(face, frame, size);
         } else {
-            page.text(Back, [300., 232., 450., 47.], &title, INK, false);
-            page.text(Back, [300., 295., 430., 18.], &sub, INK, false);
-            page.text(Back, [205., 351., 250., 18.], &number, INK, false);
+            scenery::draw(page, face, frame, &game.id);
         }
-        page.text(Back, [300., 456., 490., 48.], &title, CREAM, false);
-        page.text(Back, [300., 516., 490., 22.], &sub, GOLD, false);
-        page.text(Back, [183., 610., 265., 25.], &number, CREAM, false);
+    };
+    picture(&mut page, Front, frame);
+    page.title(frame, &title);
+    if shape.boxed() {
+        page.text(Front, [300., 29., 220., 30.], family, GOLD, false);
+        picture(&mut page, Back, [45., 97., 510., 295., 3.]);
+        page.text(Back, [300., 479., 490., 71.], &title, CREAM, false);
+        page.text(Back, [206., 638., 239., 35.], &number, GOLD, false);
         for face in [Left, Right] {
-            page.text(face, [66., 43., 106., 29.], family, GOLD, false);
-            page.text(face, [66., 366., 511., 49.], &title, CREAM, true);
-            page.text(face, [66., 689., 111., 21.], &serial, GOLD, false);
+            page.text(face, [66., 43., 106., 33.], family, GOLD, false);
+            page.text(face, [66., 366., 511., 65.], &title, CREAM, true);
+            page.text(face, [66., 689., 111., 25.], &serial, GOLD, false);
         }
     } else if shape == Shape::Gbc {
+        page.text(Back, [300., 530., 347., 30.], &number, GOLD, false);
+    } else {
+        let (y, h) = if shape.height() < 400. {
+            (101., 144.)
+        } else {
+            (167., 276.)
+        };
         page.text(
             Back,
-            [300., 530., 347., 18.],
-            &format!("POCKET MUSEUM   /   {serial}"),
+            [300., y + h * 0.33, 360., h * 0.32],
+            &title,
+            CREAM,
+            false,
+        );
+        page.text(
+            Back,
+            [300., y + h * 0.775, 330., (h * 0.192).min(35.)],
+            &number,
             GOLD,
             false,
         );
-    } else {
-        let cy = if shape.height() < 400. { 173. } else { 305. };
-        page.text(Back, [300., cy, 350., 26.], &number, CREAM, false);
     }
     page.vertices
 }
@@ -321,16 +336,93 @@ pub(super) fn layout(
 mod tests {
     use super::*;
 
+    fn page(shape: Shape) -> Page {
+        Page {
+            vertices: Vec::new(),
+            shape,
+            font: rl::Font::default(),
+        }
+    }
+
+    #[test]
+    fn narrow_scans_keep_their_aspect_and_sample_inside_texels() {
+        for shape in super::super::SHAPES {
+            for size in [(1, 448), (448, 1), (94, 432), (434, 90), (448, 448)] {
+                let mut page = page(shape);
+                page.cover(Face::Front, front(shape), size);
+                assert!(page.vertices.iter().all(|v| {
+                    v.uv.iter().zip([size.0, size.1]).all(|(&u, n)| {
+                        let half = 0.5 / n as f32;
+                        (half..=1. - half).contains(&u)
+                    })
+                }));
+                if size.0 == size.1 {
+                    continue;
+                }
+                let inset = &page.vertices[60..];
+                let extent = |axis: usize| {
+                    let values = inset.iter().map(|p| p.pos[axis]);
+                    values.clone().fold(f32::NEG_INFINITY, f32::max)
+                        - values.fold(f32::INFINITY, f32::min)
+                };
+                let scale = extent(0) / extent(1) * size.1 as f32 / size.0 as f32;
+                assert!((scale - 1.).abs() < 0.001, "{shape:?} {size:?} {scale}");
+            }
+        }
+    }
+
+    #[test]
+    fn miniatures_are_stable_and_fit_the_mount_at_both_drift_limits() {
+        for shape in super::super::SHAPES {
+            let frame = front(shape);
+            let [x, y, w, h, _] = frame;
+            let mut page = page(shape);
+            let top = page.vertex(Face::Front, x, y, [0.; 2], [0.; 4]).pos;
+            let bottom = page.vertex(Face::Front, x + w, y + h, [0.; 2], [0.; 4]).pos;
+            scenery::draw(&mut page, Face::Front, frame, "test");
+            let first = std::mem::take(&mut page.vertices);
+            scenery::draw(&mut page, Face::Front, frame, "test");
+            assert!(first == page.vertices);
+            for i in 0..64 {
+                page.vertices.clear();
+                scenery::draw(&mut page, Face::Front, frame, &format!("test-{i}"));
+                assert!(first != page.vertices);
+                assert!(page.vertices.len() <= 600);
+                for v in &page.vertices {
+                    let margin = v.uv[0].abs();
+                    assert!(
+                        v.pos[0] - margin >= top[0] - 0.0001
+                            && v.pos[0] + margin <= bottom[0] + 0.0001
+                    );
+                    assert!((bottom[1] - 0.0001..=top[1] + 0.0001).contains(&v.pos[1]));
+                }
+                for [a, b, c] in page.vertices.as_chunks::<3>().0 {
+                    let area = (b.pos[0] - a.pos[0]) * (c.pos[1] - a.pos[1])
+                        - (b.pos[1] - a.pos[1]) * (c.pos[0] - a.pos[0]);
+                    assert!(
+                        area > 0.,
+                        "back-facing or degenerate print triangle {shape:?} {i}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn long_titles_are_bounded_at_character_boundaries() {
-        assert_eq!(title_lines("星尾物语"), ("星尾物语", None));
+        assert_eq!(title_lines("星尾物语", false), ("星尾物语", None));
         assert_eq!(
-            title_lines("The Coast of Midnight"),
+            title_lines("The Coast of Midnight", true),
             ("The Coast", Some("of Midnight"))
         );
         assert_eq!(
-            title_lines("一二三四五六七八九十"),
+            title_lines("一二三四五六七八九十", false),
             ("一二三四五", Some("六七八九十"))
+        );
+        assert_eq!(title_lines("Astral Blade", true), ("Astral Blade", None));
+        assert_eq!(
+            title_lines("Astral Blade", false),
+            ("Astral", Some("Blade"))
         );
         assert_eq!(compact(&"字".repeat(50)), format!("{}…", "字".repeat(24)));
     }

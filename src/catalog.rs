@@ -31,6 +31,7 @@ pub struct Game {
     pub title: String,
     pub platform: Platform,
     pub art: Option<PathBuf>,
+    pub alternative_art: Vec<PathBuf>,
     pub subtitle: String,
     pub serial: usize,
 }
@@ -56,6 +57,7 @@ pub fn tour(assets: &Path, zh: bool) -> Vec<Game> {
         title: if zh { cn } else { en }.to_owned(),
         platform,
         art: Some(assets.join("demo").join(format!("{key}.png"))),
+        alternative_art: Vec::new(),
         subtitle: en.to_uppercase(),
         serial: i + 1,
     })

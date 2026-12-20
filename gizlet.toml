@@ -12,7 +12,7 @@ color = "#214D47"
 icon = "store/icon.png"
 pattern = "store/pattern.png"
 cover = "store/cover.jpg"
-description = "Take a cartridge off the shelf, turn it in the light, and launch an installed RAG game in dynamic HD-2D. Browse NES, GB, GBC and GBA collections in a gallery with its own score."
+description = "Turn your RAG games into a shelf of 3D cartridges. Pick one up, flip it over and click it into the slot for HD-2D."
 
 screenshots = [
   "store/screenshots/01-gallery.png",
@@ -22,14 +22,14 @@ screenshots = [
   "store/screenshots/05-catalog.png",
   "store/screenshots/06-famicom.png",
   "store/screenshots/07-settings.png",
-  "store/screenshots/08-advance.png",
+  "store/screenshots/08-theater.png",
 ]
 
 [names]
 zh-CN = "口袋博物馆"
 
 [descriptions]
-zh-CN = "取下一盘卡带，转过来看看背标，按 A 进入 HD-2D 剧场。口袋博物馆把已安装的 RAG 游戏分成 FC / NES、GB、GBC 和 GBA 四个展厅，配有原创音乐与插卡拟音。"
+zh-CN = "把 RAG 游戏摆进立体展柜。翻看卡带，按 A 插卡，进入 HD-2D 剧场。"
 
 [about]
 en = "store/about.en.md"
@@ -42,8 +42,8 @@ actions = { zh-CN = "浏览展品和菜单，细赏时转动卡带" }
 
 [[controls]]
 button = "a"
-action = "Insert cartridge, confirm or start the offline tour"
-actions = { zh-CN = "插入卡带、确认，空馆时进入导览" }
+action = "Start, confirm or switch 2D / HD-2D in the tour"
+actions = { zh-CN = "启动或确认，导览试映时切换 2D 和 HD-2D" }
 
 [[controls]]
 button = "b"
@@ -57,8 +57,8 @@ actions = { zh-CN = "拿起或放回展品" }
 
 [[controls]]
 button = "y"
-action = "Switch between cartridge and retail box"
-actions = { zh-CN = "切换卡带和包装盒" }
+action = "Switch cartridge / box or toggle depth in the tour"
+actions = { zh-CN = "切换卡带与盒装，试映时切换景深" }
 
 [[controls]]
 button = "l"

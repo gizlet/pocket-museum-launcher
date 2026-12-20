@@ -144,20 +144,20 @@ impl Library {
             .or(name)
             .unwrap_or(id);
         let subtitle = name.filter(|&s| s != title).unwrap_or_default();
-        let art = host_image(&row["cover_path"])
-            .or_else(|| {
-                package.as_ref()?.image(
-                    "cover",
-                    &["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"],
-                )
-            })
-            .or_else(|| host_image(&row["icon_path"]))
-            .or_else(|| package.as_ref()?.image("icon", &["icon.png"]));
+        // Only a verified package can contribute inferred paths. The exact icon
+        // returned by apps.list is also usable on hosts without readable manifests.
+        let icon = host_icon(row, &self.root);
+        let mut art = match package {
+            Some(ref package) => package.art(row, icon),
+            None => icon.into_iter().collect(),
+        }
+        .into_iter();
         Some(Game {
             id: id.to_owned(),
             title: title.to_owned(),
             platform,
-            art,
+            art: art.next(),
+            alternative_art: art.collect(),
             subtitle: subtitle.to_owned(),
             serial,
         })
@@ -213,32 +213,85 @@ impl Package {
         if !entry.extension()?.eq_ignore_ascii_case("zip") {
             return None;
         }
-        fs::File::open(self.file(entry.to_str()?)?).ok()
+        let (path, _) = public_file(&self.dir, entry.to_str()?)?;
+        fs::File::open(path).ok()
     }
 
-    fn image(&self, field: &str, filenames: &[&str]) -> Option<PathBuf> {
-        self.manifest[field]
+    /// Keep the ordered candidates, including alternatives after a present but
+    /// potentially undecodable cover. Directory enumeration is worker-only.
+    fn art(&self, row: &Value, icon: Option<PathBuf>) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let host_cover = row["cover_path"]
             .as_str()
+            .and_then(|path| Path::new(path).strip_prefix(&self.dir).ok())
+            .and_then(Path::to_str);
+        for name in host_cover
             .into_iter()
-            .chain(filenames.iter().copied())
-            .filter(|name| image_extension(Path::new(name)))
-            .filter_map(|name| self.file(name))
-            .find(|path| path.metadata().is_ok_and(|meta| meta.len() > 0))
-    }
-
-    fn file(&self, relative_name: &str) -> Option<PathBuf> {
-        if !relative(relative_name) {
-            return None;
+            .chain(self.manifest["cover"].as_str())
+            .chain(["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"])
+        {
+            self.add_image(&mut paths, name);
         }
-        let mut path = self.dir.clone();
-        for part in relative_name.split('/') {
-            path.push(part);
-            if fs::symlink_metadata(&path).ok()?.is_symlink() {
-                return None;
+        if let Some(shots) = self.manifest["screenshots"].as_array() {
+            for name in shots.iter().take(8).filter_map(Value::as_str) {
+                self.add_image(&mut paths, name);
             }
         }
-        path.is_file().then_some(path)
+        let screenshots = self.dir.join("screenshots");
+        if fs::symlink_metadata(&screenshots).is_ok_and(|m| m.is_dir()) {
+            paths.push(screenshots);
+        }
+        if let Some(icon) = icon
+            && !paths.contains(&icon)
+        {
+            paths.push(icon);
+        }
+        for name in self.manifest["icon"]
+            .as_str()
+            .into_iter()
+            .chain(["icon.png"])
+        {
+            self.add_image(&mut paths, name);
+        }
+        paths
     }
+
+    fn add_image(&self, paths: &mut Vec<PathBuf>, name: &str) {
+        // Bound metadata probes for deeply nested or repeated manifest entries.
+        if name.len() <= 1024
+            && name.split('/').take(9).count() <= 8
+            && !name.split('/').any(|part| part.starts_with('.'))
+            && image_extension(Path::new(name))
+            && !paths
+                .iter()
+                .any(|path| path.strip_prefix(&self.dir) == Ok(Path::new(name)))
+            && let Some((path, size)) = public_file(&self.dir, name)
+            && size > 0
+        {
+            paths.push(path);
+        }
+    }
+}
+
+/// The volume root can be an OS alias such as /data. Refuse links at every
+/// step below that root, including nested artwork and renamed app folders.
+fn public_file(root: &Path, name: &str) -> Option<(PathBuf, u64)> {
+    if !relative(name) {
+        return None;
+    }
+    let mut path = root.to_owned();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        let meta = fs::symlink_metadata(&path).ok()?;
+        if parts.peek().is_none() {
+            return meta.is_file().then_some((path, meta.len()));
+        }
+        if !meta.is_dir() {
+            return None;
+        }
+    }
+    None
 }
 
 fn relative(name: &str) -> bool {
@@ -256,11 +309,20 @@ fn image_extension(path: &Path) -> bool {
         })
 }
 
-fn host_image(value: &Value) -> Option<PathBuf> {
-    let path = Path::new(value.as_str()?);
-    if !path.is_absolute() || !image_extension(path) {
+fn host_icon(row: &Value, root: &Path) -> Option<PathBuf> {
+    let path = Path::new(row["icon_path"].as_str()?);
+    if !path.is_absolute()
+        || path.components().any(|c| c == Component::ParentDir)
+        || !image_extension(path)
+    {
         return None;
     }
+    if let Ok(name) = path.strip_prefix(root) {
+        let (file, size) = public_file(root, name.to_str()?)?;
+        return (size > 0).then_some(file);
+    }
+    // A desktop mock or a host with a separate public icon cache can supply
+    // this exact file. It does not authorize any lookup in the same directory.
     let meta = fs::symlink_metadata(path).ok()?;
     (meta.is_file() && meta.len() > 0).then(|| path.to_owned())
 }
