@@ -87,6 +87,8 @@ impl Type {
         let mut chars: BTreeSet<i32> = (32..=126).collect();
         for s in [
             include_str!("ui.rs"),
+            include_str!("ui/desk.rs"),
+            include_str!("journal.rs"),
             include_str!("state.rs"),
             include_str!("catalog.rs"),
             include_str!("insert.rs"),

@@ -86,6 +86,17 @@ pub(super) struct Program {
     pose: i32,
     plastic: i32,
     ambient: i32,
+    hinge: i32,
+}
+
+// The lid occupies the front 30 artwork pixels. A disabled pivot sits beyond
+// every vertex. Reserve foreground depth for the separately drawn cartridge.
+fn hinge(open: Option<f32>) -> [f32; 4] {
+    let Some(fraction) = open else {
+        return [1., 0., 1., 0.];
+    };
+    let (s, c) = (std::f32::consts::PI * fraction).sin_cos();
+    [c, s, super::geometry::HINGE / 600., 0.26]
 }
 
 // A brief foil sweep on selection and occasionally afterwards. Leave all
@@ -141,11 +152,20 @@ impl Program {
                 pose: location(c"pose"),
                 plastic: location(c"plastic"),
                 ambient: location(c"ambient"),
+                hinge: location(c"hinge"),
             }
         }
     }
 
-    pub fn draw(&self, pose: Pose, dye: [f32; 4], textures: [u32; 3], shell: &Mesh, print: &Mesh) {
+    pub fn draw(
+        &self,
+        pose: Pose,
+        dye: [f32; 4],
+        textures: [u32; 3],
+        shell: &Mesh,
+        print: &Mesh,
+        open: Option<f32>,
+    ) {
         // Finish any earlier UI in raylib's batch. Work in its existing
         // projection so HiDPI, render textures and scissors use the same space.
         unsafe {
@@ -164,6 +184,7 @@ impl Program {
                 (self.pose, frame),
                 (self.plastic, dye),
                 (self.ambient, ambient(pose.ambient)),
+                (self.hinge, hinge(open)),
             ] {
                 rl::rlSetUniform(
                     loc,
@@ -202,7 +223,35 @@ impl Drop for Program {
 
 #[cfg(test)]
 mod tests {
-    use super::ambient;
+    use super::{ambient, hinge};
+
+    #[test]
+    fn lid_keeps_its_width_and_clears_the_seated_cartridge() {
+        let (sy, cy) = (-0.10_f32).sin_cos();
+        let (sp, cp) = 0.06_f32.sin_cos();
+        let mut left = 0_f32;
+        for i in 0..=100 {
+            let [c, s, pin, _] = hinge(Some(i as f32 / 100.));
+            for along in [0., 1.] {
+                for dz in [0., 0.05] {
+                    let x = -0.5 + c * along - s * dz;
+                    let z = pin + s * along + c * dz;
+                    assert!(((x + 0.5).hypot(z - pin) - along.hypot(dz)).abs() < 1e-6);
+                    for y in [-0.61, 0.61] {
+                        let depth = (z * cy - x * sy) * cp + y * sp;
+                        let screen = (x * cy + z * sy) / (1. - 0.195 * depth);
+                        if i >= 56 {
+                            assert!(screen < -0.40);
+                        }
+                        if i == 100 {
+                            left = left.min(screen);
+                        }
+                    }
+                }
+            }
+        }
+        assert!((-1.51..-1.43).contains(&left));
+    }
 
     #[test]
     fn still_mode_and_idle_have_independent_motion() {

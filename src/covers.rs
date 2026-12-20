@@ -225,6 +225,15 @@ impl Covers {
         self.request.is_some() && game.art.is_some() && !self.map.contains_key(&game.serial)
     }
 
+    /// Fast scrolling keeps warmed neighbors visible without queuing I/O.
+    pub fn cached(&self, game: &Game) -> Option<rl::Texture2D> {
+        self.map
+            .get(&game.serial)?
+            .art
+            .as_ref()
+            .map(|texture| texture.0)
+    }
+
     pub fn get(&mut self, game: &Game) -> Option<rl::Texture2D> {
         let path = game.art.as_ref()?;
         let i = game.serial;
@@ -300,6 +309,8 @@ mod tests {
             subtitle: String::new(),
             platform: crate::catalog::Platform::Gbc,
             availability: crate::catalog::Availability::Ready,
+            installed_at: 0,
+            last_played_at: 0,
             art: Some(PathBuf::from(format!("{serial}.png"))),
             alternative_art: Vec::new(),
             serial,

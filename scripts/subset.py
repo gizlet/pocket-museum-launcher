@@ -5,7 +5,7 @@ from fontTools import subset
 from fontTools.ttLib import TTFont
 
 root=Path(__file__).resolve().parents[1]
-text=''.join(p.read_text() for p in (root/'src').glob('*.rs'))
+text=''.join(p.read_text() for p in [*(root/'src').glob('*.rs'), *(root/'src/ui').glob('*.rs')])
 extras={int(m,16) for m in re.findall(r'\\u\{([0-9a-fA-F]+)\}',text)}
 # Include the UI, demo labels, kana and common title punctuation. On devices,
 # the full system font is preferred to display names from the user's library.

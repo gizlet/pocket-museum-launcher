@@ -157,6 +157,8 @@ impl Library {
             title: title.to_owned(),
             platform,
             availability: availability(row, package.as_ref()),
+            installed_at: row["installed_at"].as_u64().unwrap_or_default(),
+            last_played_at: row["last_played_at"].as_u64().unwrap_or_default(),
             art: art.next(),
             alternative_art: art.collect(),
             subtitle: subtitle.to_owned(),

@@ -12,6 +12,7 @@ use library::Library;
 use proxy::Proxy;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::env;
 use std::os::unix::net::UnixStream;
@@ -40,6 +41,22 @@ impl std::fmt::Display for HostError {
             Self::Other(message) => f.write_str(message),
         }
     }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Page {
+    Settings,
+    Store,
+    Details,
+    Storage,
+}
+
+#[derive(Clone, Copy, Default, Debug)]
+pub struct DeviceStatus {
+    pub percent: Option<u8>,
+    pub charging: bool,
+    pub online: Option<bool>,
+    pub clock_24h: bool,
 }
 
 pub enum Handoff {
@@ -98,6 +115,8 @@ pub struct Host {
     hello: Hello,
     library: Library,
     listed: HashMap<String, Platform>,
+    clock_24h: bool,
+    play_recorded: Cell<bool>,
 }
 
 impl Host {
@@ -117,9 +136,11 @@ impl Host {
         let library = Library::new(hello.profile["language"].as_str());
         Self {
             connection,
+            clock_24h: hello.profile["clock_24h"].as_bool().unwrap_or(true),
             hello,
             library,
             listed: HashMap::new(),
+            play_recorded: Cell::new(false),
         }
     }
 
@@ -133,10 +154,52 @@ impl Host {
                 || (self.hello.has("apps.read") && self.hello.has("apps.launch")))
     }
 
+    pub fn can_open(&self) -> bool {
+        !self.preview()
+            && !self.hello.kids_mode
+            && matches!(&self.connection, Connection::Socket(proxy) if proxy.can_open())
+    }
+
+    /// Request the initial snapshot once. The normal event pump receives the reply.
+    pub fn read_status(&mut self) {
+        if let Connection::Socket(proxy) = &mut self.connection {
+            proxy.read_status();
+        }
+    }
+
+    pub fn status(&self) -> DeviceStatus {
+        let mut status = match &self.connection {
+            Connection::Socket(proxy) => proxy.status,
+            Connection::Secondary => DeviceStatus::default(),
+        };
+        status.clock_24h = self.clock_24h;
+        status
+    }
+
     pub fn returned_id(&self) -> Option<&str> {
         self.hello.return_context["app_id"]
             .as_str()
             .filter(|id| library::valid_id(id))
+    }
+
+    /// Consume at most one successful return after loading the allowed collection.
+    /// The selection hint remains available on later refreshes.
+    pub fn returned_play(&self) -> Option<(&str, u64)> {
+        let context = &self.hello.return_context;
+        let id = self.returned_id()?;
+        let seconds = context["duration_secs"].as_u64()?;
+        if self.hello.mode != Mode::Launcher
+            || !self.listed.contains_key(id)
+            || context["reason"] != "app_exit"
+            || context["exit_code"] != 0
+            || context["backgrounded"] != false
+            || context["skipped"] == true
+            || seconds == 0
+            || self.play_recorded.replace(true)
+        {
+            return None;
+        }
+        Some((id, seconds))
     }
 
     pub fn should_exit(&mut self) -> bool {
@@ -181,6 +244,10 @@ impl Host {
         if !self.can_launch() {
             return Err(HostError::Other(SETUP.into()));
         }
+        self.current(game)
+    }
+
+    fn current(&mut self, game: &Game) -> Result<Availability, HostError> {
         if self.listed.get(&game.id) != Some(&game.platform) {
             return Err(HostError::Other(UNAVAILABLE.into()));
         }
@@ -204,22 +271,58 @@ impl Host {
             .ok_or_else(|| HostError::Other(UNAVAILABLE.into()))
     }
 
-    pub fn launch(&mut self, game: &Game, choice: Launch) -> Result<Handoff, HostError> {
+    // An external session.handoff can preempt either the recheck or the request.
+    fn handoff(
+        &mut self,
+        request: impl FnOnce(&mut Self) -> Result<Handoff, HostError>,
+    ) -> Result<Handoff, HostError> {
         if self.should_exit() {
             return Ok(Handoff::Exit);
         }
-        if !choice.accepts(game.availability) {
-            return Err(HostError::Blocked(game.availability));
-        }
-        // A session.handoff may arrive while we wait for either RPC response.
-        let result = self.launch_checked(game, choice);
+        let result = request(self);
         if result.is_err() && self.should_exit() {
             return Ok(Handoff::Exit);
         }
         result
     }
 
+    pub fn open(&mut self, page: Page, game: Option<&Game>) -> Result<Handoff, HostError> {
+        self.handoff(|host| {
+            if !host.can_open() {
+                return Err(HostError::Other("System pages are unavailable".into()));
+            }
+            let target = match page {
+                Page::Settings => "settings".into(),
+                Page::Store => "store".into(),
+                // Gizlet OS calls the scanner for local asset bindings AssetsScan.
+                Page::Storage => "settings/assets".into(),
+                Page::Details => {
+                    let game = game.ok_or_else(|| HostError::Other(UNAVAILABLE.into()))?;
+                    // A missing ROM is a reason to open Details. Only identity and
+                    // current access are required, independently of apps.launch.
+                    host.current(game)?;
+                    format!("app_detail/{}", game.id)
+                }
+            };
+            let Connection::Socket(proxy) = &mut host.connection else {
+                return Err(HostError::Other(SETUP.into()));
+            };
+            let reply = proxy.call("system.open", json!({ "target": target }))?;
+            if reply["handoff"] != "exit_to_system" {
+                return Err(HostError::Other("Missing system handoff".into()));
+            }
+            Ok(Handoff::Exit)
+        })
+    }
+
+    pub fn launch(&mut self, game: &Game, choice: Launch) -> Result<Handoff, HostError> {
+        self.handoff(|host| host.launch_checked(game, choice))
+    }
+
     fn launch_checked(&mut self, game: &Game, choice: Launch) -> Result<Handoff, HostError> {
+        if !choice.accepts(game.availability) {
+            return Err(HostError::Blocked(game.availability));
+        }
         let status = self.check(game)?;
         if !choice.accepts(status) {
             return Err(HostError::Blocked(status));

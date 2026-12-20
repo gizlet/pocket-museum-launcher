@@ -1,4 +1,5 @@
 //! A single logical gallery wall shared by wide, square and 4:3 screens.
+mod desk;
 use crate::{
     catalog::{Availability, Game},
     covers::Covers,
@@ -178,24 +179,39 @@ impl Renderer {
         } else {
             image(plate.wall.0, l.cell(0., BAR, w, h - BAR - FOOT), WHITE);
             content.header(self.word.0);
-            if m.menu.is_some() {
-                content.menu()
+            if let Some(search) = &m.search {
+                content.keyboard(search, &mut self.covers);
+            } else if m.menu.is_some() {
+                content.drawer()
             } else if let Some(g) = m.selected() {
-                if m.inspect || m.prefs.view != View::Wall {
-                    content.stage(&mut self.objects, &mut self.covers)
-                }
-                if !m.inspect {
-                    match m.prefs.view {
-                        View::Wall => content.wall(&mut self.objects, &mut self.covers),
-                        View::List => content.list(&mut self.covers),
-                        View::Stage => {}
+                if m.detail {
+                    content.journal(g, &mut self.objects, &mut self.covers);
+                } else {
+                    if m.inspect && m.case_open > 0. {
+                        self.dock
+                            .preview(m, &mut self.objects, &mut self.covers, self.fonts.bold);
+                    } else if m.inspect || m.prefs.view != View::Wall {
+                        content.stage(&mut self.objects, &mut self.covers)
                     }
+                    if !m.inspect {
+                        match m.prefs.view {
+                            View::Wall => content.wall(&mut self.objects, &mut self.covers),
+                            View::List => content.list(&mut self.covers),
+                            View::Stage => {}
+                        }
+                    }
+                    content.plaque(g);
                 }
-                content.plaque(g);
             } else {
                 content.empty()
             }
             content.footer();
+            if m.arrival > 0. {
+                bar(
+                    l.cell(0., 0., w, h),
+                    alpha(c.wall, (m.arrival * m.arrival * 156.) as u8),
+                );
+            }
             if let Some((s, time)) = &m.message {
                 let width = (l.bold(20., c.button).width(s) / u + 36.).min(w - 42.);
                 let y = BAR + 31. + (1. - (time * 8.).min(1.)) * 5.;
@@ -226,21 +242,50 @@ impl Content<'_> {
         image(self.plate.logo.0, l.cell(17., 11., 38., 38.), WHITE);
         let brand = 133.;
         let height = brand * word.height as f32 / word.width as f32;
-        image(word, l.cell(64., y - height / 2., brand, height), c.ink);
+        if m.narrowed() && m.menu.is_none() && !m.detail {
+            let label = if m.query.is_empty() {
+                self.filter_name()
+            } else {
+                &m.query
+            };
+            l.bold(22., c.brass)
+                .draw(65. * l.u, y * l.u, 0., label, 125. * l.u);
+        } else if m.device.online.is_some() || m.device.percent.is_some() {
+            self.metrics();
+        } else {
+            image(word, l.cell(64., y - height / 2., brand, height), c.ink);
+        }
         bar(l.cell(0., BAR - 1., w, 1.), c.line);
         if m.menu.is_some() {
-            l.bold(26., c.ink)
-                .right((w - 22.) * l.u, y * l.u, m.tr("设置", "Settings"));
+            self.drawer_header();
+            return;
+        }
+        if m.detail {
+            l.caption(
+                w * 0.5,
+                y,
+                w - 410.,
+                24.,
+                c.brass,
+                m.tr("馆藏手记", "Journal"),
+            );
+            l.bold(20., c.ink).right(
+                (w - 20.) * l.u,
+                y * l.u,
+                m.tr("L / R   翻页", "L / R   Page"),
+            );
             return;
         }
         if m.inspect {
             let g = m.selected().unwrap();
             l.caption(w * 0.5, y, w - 420., 22., c.brass, g.platform.core());
-            l.text(21., c.ink).right(
-                (w - 20.) * l.u,
-                y * l.u,
-                m.tr("L / R   翻面", "L / R   Flip"),
-            );
+            if !m.case_goal {
+                l.text(21., c.ink).right(
+                    (w - 20.) * l.u,
+                    y * l.u,
+                    m.tr("L / R   翻面", "L / R   Flip"),
+                );
+            }
             return;
         }
         if m.games.is_empty() {
@@ -319,7 +364,7 @@ impl Content<'_> {
             ),
             WHITE,
         );
-        if !m.prefs.still {
+        if !m.prefs.still && m.fast <= 0. {
             for i in 1..=23 {
                 let idx = i as f32;
                 let t = m.elapsed * 0.45 + idx * 4.7;
@@ -365,8 +410,14 @@ impl Content<'_> {
             let swing = if m.prefs.still { 0. } else { m.flip };
             let yaw = focus * (-0.24 + m.yaw + (t * 0.73).sin() * 0.105 * idle + swing * 1.40)
                 - (1. - focus) * delta.signum() * 0.61;
-            let art = cache.get(g);
-            let ambient = if m.prefs.still || j != 0 || cache.pending(g) {
+            // Keep the actual 3D housings in view during repeat. Only the
+            // destination can start a decode until the controls settle.
+            let art = if j != 0 && m.fast > 0. {
+                cache.cached(g)
+            } else {
+                cache.get(g)
+            };
+            let ambient = if m.prefs.still || m.fast > 0. || j != 0 || cache.pending(g) {
                 0.
             } else {
                 m.idle
@@ -435,7 +486,12 @@ impl Content<'_> {
             if selected {
                 panel(r, c.brass)
             }
-            if let Some(t) = cache.get(g) {
+            let cover = if m.fast > 0. && !selected {
+                cache.cached(g)
+            } else {
+                cache.get(g)
+            };
+            if let Some(t) = cover {
                 square(t, a * l.u, (y + 4.) * l.u, d * l.u)
             } else {
                 panel(l.cell(a, y + 4., d, d), c.field);
@@ -507,7 +563,12 @@ impl Content<'_> {
                 },
             );
             let ink = if focused { c.button } else { c.ink };
-            if let Some(t) = cache.get(g) {
+            let cover = if m.fast > 0. && !focused {
+                cache.cached(g)
+            } else {
+                cache.get(g)
+            };
+            if let Some(t) = cover {
                 square(t, 26. * l.u, (y - 19.) * l.u, 38. * l.u)
             } else {
                 l.center(45., y, 24., ink, "\u{e1da}")
@@ -561,7 +622,13 @@ impl Content<'_> {
             l.cell(x - 46., y - 118., 92., 92.),
             WHITE,
         );
-        let (title, sub, action) = if !m.games.is_empty() {
+        let (title, sub, action) = if m.narrowed() && !m.games.is_empty() {
+            (
+                m.tr("这里还没有游戏", "No matches"),
+                m.tr("换个筛选条件试试", "Try a different filter"),
+                m.tr("全部", "All"),
+            )
+        } else if !m.games.is_empty() {
             (
                 m.tr("暂无收藏", "No favorites"),
                 m.tr("SELECT 收藏卡带", "SELECT to save a favorite"),
@@ -584,114 +651,14 @@ impl Content<'_> {
         l.caption(x, y + 43., l.w - 48., 22., c.muted, sub);
         l.cta(x, y + 100., 142., self.confirm(), action, c.brass)
     }
-    fn menu(&self) {
-        let (l, m) = (self.l, self.m);
-        let (w, h, c) = (l.w, l.h, l.c);
-        let width = w.min(668.) * 0.80;
-        let x = (w - width) / 2.;
-        let boolean = |v| {
-            if v {
-                m.tr("开", "On")
-            } else {
-                m.tr("关", "Off")
-            }
-        };
-        let music = format!("{}%", m.prefs.music * 10);
-        let labels = [
-            (
-                m.tr("灯光", "Lighting"),
-                match m.prefs.theme {
-                    Theme::Night => m.tr("夜场", "Midnight"),
-                    Theme::Ivory => m.tr("象牙白", "Ivory"),
-                    Theme::Walnut => m.tr("胡桃木", "Walnut"),
-                },
-            ),
-            (
-                m.tr("视图", "View"),
-                match m.prefs.view {
-                    View::Stage => m.tr("展台", "Stage"),
-                    View::Wall => m.tr("展柜", "Wall"),
-                    View::List => m.tr("目录", "List"),
-                },
-            ),
-            (m.tr("音乐", "Music"), music.as_str()),
-            (m.tr("音效", "Sound"), boolean(m.prefs.fx)),
-            (m.tr("震动", "Rumble"), boolean(m.prefs.rumble)),
-            (m.tr("减少动效", "Reduce motion"), boolean(m.prefs.still)),
-            (
-                m.tr("卡壳", "Shell"),
-                if m.prefs.nes { "NES" } else { "FC" },
-            ),
-            (
-                if m.source == Source::Tour {
-                    m.tr("结束导览", "End tour")
-                } else {
-                    m.tr("离线导览", "Tour")
-                },
-                self.confirm(),
-            ),
-            (m.tr("刷新", "Refresh"), self.confirm()),
-        ];
-        let count = labels.len() - usize::from(m.source == Source::Tour);
-        let pitch = ((h - BAR - FOOT - 10.) / count as f32).min(54.);
-        let top = (h - FOOT + BAR - pitch * count as f32) / 2.;
-        panel(
-            l.cell(x - 7., top - 4., width + 14., pitch * count as f32 + 8.),
-            alpha(c.field, 245),
-        );
-        for (i, (key, val)) in labels[..count].iter().enumerate() {
-            let y = top + (i as f32 + 0.5) * pitch;
-            let selected = m.menu == Some(i);
-            if selected {
-                panel(l.cell(x, y - pitch / 2. + 1., width, pitch - 2.), c.brass)
-            }
-            let ink = if selected { c.button } else { c.ink };
-            let accent = if selected { ink } else { c.brass };
-            l.bold(23., ink).at((x + 24.) * l.u, y * l.u, key);
-            if i < 2 {
-                l.text(19., if selected { ink } else { c.muted }).at(
-                    (x + width * 0.493) * l.u,
-                    y * l.u,
-                    if i == 0 { "R2" } else { "L2" },
-                )
-            }
-            if i == 2 {
-                for step in 0..10 {
-                    let color = if step < m.prefs.music {
-                        accent
-                    } else {
-                        alpha(ink, 45)
-                    };
-                    bar(
-                        l.cell(x + width - 222. + step as f32 * 12., y - 6., 9., 12.),
-                        color,
-                    )
-                }
-            }
-            if i == 1 {
-                l.center(
-                    x + width - 119.,
-                    y,
-                    23.,
-                    accent,
-                    FORMAT_ICONS[m.prefs.view as usize],
-                )
-            }
-            if i >= 7 {
-                l.caption(x + width - 44., y, 30., 22., accent, val)
-            } else {
-                if selected {
-                    l.center(x + width - 20., y, 20., ink, "\u{e13a}")
-                }
-                l.bold(ROW, accent)
-                    .right((x + width - 38.) * l.u, y * l.u, val)
-            }
-        }
-    }
     fn footer(&self) {
         let (l, m) = (self.l, self.m);
         let (w, c, y) = (l.w, l.c, l.h - FOOT / 2.);
         bar(l.cell(0., l.h - FOOT, w, 1.), c.line);
+        if let Some(search) = &m.search {
+            self.search_footer(search);
+            return;
+        }
         if m.rom_prompt {
             let text = m.tr(
                 "请先在系统游戏详情里绑定 ROM",
@@ -719,7 +686,13 @@ impl Content<'_> {
                     y,
                     21.,
                     c.muted,
-                    m.tr("‹   调整   ›", "‹   Adjust   ›"),
+                    if m.tab == state::Tab::Options
+                        || m.tab == state::Tab::Library && matches!(m.menu, Some(1 | 2))
+                    {
+                        m.tr("‹   调整   ›", "‹   Adjust   ›")
+                    } else {
+                        m.tr("L / R   换页", "L / R   Tabs")
+                    },
                 );
             } else {
                 l.text(20., c.ink)
@@ -730,22 +703,24 @@ impl Content<'_> {
         }
         let mid = w / 2.;
         let stretch = (w / 640.).min(1.25);
-        let (a, b) = if m.inspect {
+        let (a, b) = if m.inspect || m.detail {
             (self.back(), m.tr("返回", "Back"))
         } else {
             ("X", m.tr("细赏", "Inspect"))
         };
         l.hint(mid - 298. * stretch, y, a, b);
-        l.hint(
-            mid - 181. * stretch,
-            y,
-            "Y",
-            if m.prefs.boxed {
-                m.tr("卡带", "Cart")
-            } else {
-                m.tr("盒装", "Box")
-            },
-        );
+        if !m.detail {
+            l.hint(
+                mid - 181. * stretch,
+                y,
+                "Y",
+                if m.prefs.boxed {
+                    m.tr("卡带", "Cart")
+                } else {
+                    m.tr("盒装", "Box")
+                },
+            );
+        }
         let primary = match m.source {
             Source::Library => m.tr("启动", "Start"),
             Source::Tour => m.tr("试映", "Preview"),
@@ -753,9 +728,37 @@ impl Content<'_> {
             _ => m.tr("授权", "Access"),
         };
         if let Some((label, accent)) = m.selected().and_then(|g| self.status(g)) {
-            l.cta(mid, y, 158., self.confirm(), label, accent);
+            let action = if m.can_open
+                && m.selected().is_some_and(|g| {
+                    matches!(
+                        g.availability,
+                        Availability::MissingRom | Availability::MissingData
+                    )
+                }) {
+                if m.prefs.view == View::Stage || m.inspect || m.detail {
+                    self.badge(mid, BAR + 28., label, accent);
+                }
+                m.tr("详情", "Details")
+            } else {
+                label
+            };
+            l.cta(mid, y, 158., self.confirm(), action, accent);
         } else {
             l.cta(mid, y, 148., self.confirm(), primary, c.brass);
+        }
+        if m.inspect && !m.detail {
+            l.hint(mid + 99. * stretch, y, "L2", m.tr("手记", "Journal"));
+            l.hint(
+                mid + 210. * stretch,
+                y,
+                "R2",
+                if m.case_goal {
+                    m.tr("合盒", "Close")
+                } else {
+                    m.tr("开盒", "Open")
+                },
+            );
+            return;
         }
         let favorite = m.selected().is_some_and(|g| m.prefs.fav.contains(&g.id));
         l.key(mid + 133. * stretch, y, 69., "SELECT");
@@ -766,6 +769,9 @@ impl Content<'_> {
             if favorite { c.brass } else { c.muted },
             if favorite { "\u{e46a}" } else { "\u{e2a8}" },
         );
+        if m.detail {
+            return;
+        }
         l.key(mid + 249. * stretch, y, 61., "START");
         l.center(mid + 296. * stretch, y, 25., c.ink, "\u{e270}")
     }

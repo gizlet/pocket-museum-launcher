@@ -37,5 +37,6 @@ cp -R assets "$stage/assets"
 cp LICENSE "$stage/licenses/pocket-museum-launcher-MIT.txt"
 cp ASSETS.md "$stage/licenses/ASSETS.md"
 cp -R licenses/* "$stage/licenses/"
+cp src/index/UNICODE-LICENSE.txt "$stage/licenses/"
 
 "$python" scripts/pack.py "$root" "$stage" "$root/dist"

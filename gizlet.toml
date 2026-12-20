@@ -1,27 +1,27 @@
 id = "io.gizlet.pocket-museum-launcher"
 name = "Pocket Museum"
-version = "0.1.3"
+version = "0.2.0"
 kind = "app"
 category = "app"
 subcategories = ["launcher"]
 platform = "native"
-permissions = ["apps.read", "apps.launch"]
+permissions = ["apps.read", "apps.launch", "status.read", "system.open"]
 runtime = 1
 license = "MIT"
 color = "#214D47"
 icon = "store/icon.png"
 pattern = "store/pattern.png"
 cover = "store/cover.jpg"
-description = "Turn your RAG games into a shelf of 3D cartridges. Pick one up, flip it over and click it into the slot for HD-2D."
+description = "Open a game case, lift out the cartridge and play in HD-2D. Find your RAG games by name and revisit past sessions in your journal."
 
 screenshots = [
   "store/screenshots/01-gallery.png",
-  "store/screenshots/02-inspect.png",
+  "store/screenshots/02-open.png",
   "store/screenshots/03-box.png",
   "store/screenshots/04-wall.png",
-  "store/screenshots/05-catalog.png",
+  "store/screenshots/05-journal.png",
   "store/screenshots/06-famicom.png",
-  "store/screenshots/07-settings.png",
+  "store/screenshots/07-search.png",
   "store/screenshots/08-theater.png",
 ]
 
@@ -29,7 +29,7 @@ screenshots = [
 zh-CN = "口袋博物馆"
 
 [descriptions]
-zh-CN = "把 RAG 游戏摆进立体展柜。翻看卡带，按 A 插卡，进入 HD-2D 剧场。"
+zh-CN = "打开盒子，取出卡带，咔哒一声进入 HD-2D。用拼音找回喜欢的 RAG 游戏，在馆藏手记里翻看游玩记录。"
 
 [about]
 en = "store/about.en.md"
@@ -42,8 +42,8 @@ actions = { zh-CN = "浏览展品和菜单，细赏时转动卡带" }
 
 [[controls]]
 button = "a"
-action = "Start, check ROM, confirm or switch 2D / HD-2D in the tour"
-actions = { zh-CN = "启动、检查 ROM 或确认，导览试映时切换 2D 和 HD-2D" }
+action = "Play, check ROM, open Details or confirm a letter"
+actions = { zh-CN = "启动、检查 ROM、进入详情或确认输入" }
 
 [[controls]]
 button = "b"
@@ -52,23 +52,23 @@ actions = { zh-CN = "返回或离开展馆" }
 
 [[controls]]
 button = "x"
-action = "Inspect or put down. In Link ROM, confirm an existing link"
-actions = { zh-CN = "拿起或放回展品，在 ROM 提示中确认已绑定" }
+action = "Inspect, erase a letter or confirm a linked ROM"
+actions = { zh-CN = "拿起展品、删除字母，或在旧系统确认已绑定 ROM" }
 
 [[controls]]
 button = "y"
-action = "Switch cartridge / box or toggle depth in the tour"
-actions = { zh-CN = "切换卡带与盒装，试映时切换景深" }
+action = "Switch box or cartridge, clear search or toggle depth"
+actions = { zh-CN = "切换盒装和卡带，清空搜索，试映时切换景深" }
 
 [[controls]]
 button = "l"
-action = "Previous hall or flip. L2 changes the layout"
-actions = { zh-CN = "上一展厅或翻面，L2 切换陈列方式" }
+action = "Previous hall, hold to page. L2 for layout or journal"
+actions = { zh-CN = "上一厅，长按翻页。L2 换视图，细赏时看手记" }
 
 [[controls]]
 button = "r"
-action = "Next hall or flip. R2 changes the lighting"
-actions = { zh-CN = "下一展厅或翻面，R2 切换灯光" }
+action = "Next hall, hold to page. R2 for lighting or case"
+actions = { zh-CN = "下一厅，长按翻页。R2 换灯光，细赏时开盒" }
 
 [[controls]]
 button = "select"
@@ -77,8 +77,8 @@ actions = { zh-CN = "收藏或取消收藏" }
 
 [[controls]]
 button = "start"
-action = "Open or close gallery settings"
-actions = { zh-CN = "开关展馆设置" }
+action = "Open collection tools or show search results"
+actions = { zh-CN = "打开馆藏菜单，或查看搜索结果" }
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"
