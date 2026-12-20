@@ -4,12 +4,13 @@
 use super::Shape;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq))]
 #[repr(C)]
 pub(super) struct Vertex {
-    pos: [f32; 3],
+    pub(super) pos: [f32; 3],
     normal: [f32; 3],
-    uv: [f32; 2],
-    // w selects plastic, acrylic, cover or ink. xyz are specific to each.
+    pub(super) uv: [f32; 2],
+    // w selects plastic, acrylic, cover, ink or scenery. xyz depend on it.
     material: [f32; 4],
 }
 

@@ -6,6 +6,7 @@ pub struct Pad {
     down: [bool; BUTTONS],
     held: [f32; 4],
     repeat: [f32; 4],
+    horizontal: bool,
 }
 #[derive(Default, Debug)]
 pub struct Press {
@@ -21,8 +22,17 @@ impl Pad {
         let mut press = Press::default();
         let mut down = frame.mapped.buttons;
         let (x, y) = frame.mapped.sticks[0];
+        // Keep a diagonal push on its original axis until the perpendicular
+        // motion clearly dominates. This prevents changing halls mid-scroll.
+        if x.abs().max(y.abs()) < 0.36
+            || !self.down[..4].iter().any(|&held| held)
+            || (x.abs() - y.abs()).abs() > 0.18
+        {
+            self.horizontal = x.abs() > y.abs();
+        }
         for (i, v) in [-y, y, -x, x].into_iter().enumerate() {
-            down[i] |= v > if self.down[i] { 0.36 } else { 0.58 };
+            down[i] |= (inspect || self.horizontal == (i >= 2))
+                && v > if self.down[i] { 0.36 } else { 0.58 };
         }
         // An analog diagonal changes only one selection. Commands take
         // precedence over the repeat timer on the same frame.
@@ -82,6 +92,22 @@ mod tests {
         f = Frame::default();
         f.presses[A as usize] = true;
         assert_eq!(k.read(&f, 0.01, false).action, Some(A));
+    }
+    #[test]
+    fn diagonal_hold_does_not_spill_into_hall_changes() {
+        let mut pad = Pad::default();
+        let mut f = Frame::default();
+        f.mapped.sticks[0] = (0.92, 0.4);
+        assert_eq!(pad.read(&f, 0.016, false).action, Some(Right));
+        for i in 0..160 {
+            f.mapped.sticks[0] = (0.78, if i % 2 == 0 { 0.85 } else { 0.65 });
+            assert!(matches!(
+                pad.read(&f, 0.016, false).action,
+                None | Some(Right)
+            ));
+        }
+        f.mapped.sticks[0] = (0.3, 0.91);
+        assert_eq!(pad.read(&f, 0.016, false).action, Some(Down));
     }
     #[test]
     fn stick_hysteresis_and_no_scroll_in_inspection() {

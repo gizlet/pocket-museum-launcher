@@ -73,6 +73,9 @@ impl Prefs {
 const FAVORITES: usize = 5;
 pub const HALLS: [&str; 6] = ["All", "GBA", "GB", "GBC", "FC / NES", "Favorites"];
 pub const OPTIONS: usize = 9;
+pub fn list_rows(w: i32, h: i32) -> usize {
+    if w * 10 < h * 12 { 7 } else { 5 }
+}
 pub fn cols(w: i32, h: i32) -> usize {
     if w * 10 >= h * 16 {
         5
@@ -137,6 +140,11 @@ pub struct Museum {
     pub launch: Option<f32>,
     pub message: Option<(String, f32)>,
     pub elapsed: f32,
+    pub idle: f32,
+    pub screening: bool,
+    pub parallax: bool,
+    pub preview_offset: f32,
+    available: [bool; 6],
     pub dirty: bool,
     pub flash: f32,
     pub(crate) speed: [f32; 2],
@@ -149,6 +157,11 @@ impl Museum {
         zh: bool,
         returned: Option<&str>,
     ) -> Self {
+        // Precompute available halls once per catalog, not on every frame.
+        let mut available = [true, false, false, false, false, true];
+        for g in &games {
+            available[hall_index(g.platform)] = true;
+        }
         let mut m = Self {
             games,
             prefs,
@@ -167,6 +180,11 @@ impl Museum {
             launch: None,
             message: None,
             elapsed: 0.,
+            idle: 0.,
+            screening: false,
+            parallax: true,
+            preview_offset: 0.,
+            available,
             dirty: false,
             flash: 0.,
             speed: [0.; 2],
@@ -192,9 +210,19 @@ impl Museum {
     pub fn selected(&self) -> Option<&Game> {
         self.items.get(self.cursor).map(|&i| &self.games[i])
     }
+    pub fn has_hall(&self, i: usize) -> bool {
+        self.available[i]
+    }
     pub fn hall_name(&self, i: usize) -> &'static str {
         match i {
-            0 => self.tr("全部馆藏", "All"),
+            0 => self.tr("全部", "All"),
+            4 => {
+                if self.prefs.nes {
+                    "NES"
+                } else {
+                    "FC"
+                }
+            }
             FAVORITES => self.tr("收藏", "Favorites"),
             _ => HALLS[i],
         }
@@ -202,10 +230,7 @@ impl Museum {
     fn matches(&self, i: usize, g: &Game) -> bool {
         match i {
             0 => true,
-            1 => g.platform == Platform::Gba,
-            2 => g.platform == Platform::Gb,
-            3 => g.platform == Platform::Gbc,
-            4 => g.platform == Platform::Nes,
+            1..=4 => hall_index(g.platform) == i,
             _ => self.prefs.fav.contains(&g.id),
         }
     }
@@ -226,9 +251,7 @@ impl Museum {
         let current = self.items.get(self.cursor).copied();
         for _ in 0..HALLS.len() {
             self.prefs.hall = cycle(self.prefs.hall, dir, HALLS.len());
-            if matches!(self.prefs.hall, 0 | FAVORITES)
-                || self.games.iter().any(|g| self.matches(self.prefs.hall, g))
-            {
+            if self.has_hall(self.prefs.hall) {
                 break;
             }
         }
@@ -245,16 +268,17 @@ impl Museum {
     }
     fn reset_orbit(&mut self) {
         self.speed = [0.; 2];
+        self.idle = 0.;
         self.pitch = 0.;
         self.yaw = 0.;
         self.remaining_turn = 0.;
     }
     pub fn toast(&mut self, zh: &str, en: &str) {
-        self.message = Some((self.tr(zh, en).to_string(), 2.25))
+        self.message = Some((self.tr(zh, en).to_string(), 1.65))
     }
     pub fn volume(&self) -> f32 {
         let base = self.prefs.music as f32 / 10.;
-        if self.launch.is_some() {
+        if self.launch.is_some() || self.screening {
             0.
         } else if self.inspect {
             base * 0.35
@@ -305,6 +329,27 @@ impl Museum {
         if self.launch.is_some() {
             return Outcome::default();
         }
+        if self.screening {
+            match press.action {
+                Some(B | X | Start) => {
+                    self.screening = false;
+                    self.idle = 0.;
+                    return Outcome::cue(Cue::Back);
+                }
+                Some(A | Y) => {
+                    self.parallax = !self.parallax;
+                    return Outcome::cue(Cue::Tick);
+                }
+                _ => {}
+            }
+            let x = match press.action {
+                Some(Left) => -1.,
+                Some(Right) => 1.,
+                _ => press.orbit.0,
+            };
+            self.preview_offset += (x - self.preview_offset) * (1. - (-dt * 12.).exp());
+            return Outcome::default();
+        }
         if self.inspect && self.menu.is_none() {
             let input = [press.orbit.0, press.orbit.1];
             let before = (self.yaw * 4.).round();
@@ -321,6 +366,7 @@ impl Museum {
         let Some(button) = press.action else {
             return Outcome::default();
         };
+        self.message = None;
         let dir = if matches!(button, Left | Up | L1) {
             -1
         } else {
@@ -390,6 +436,7 @@ impl Museum {
                     self.inspect = true;
                     self.reset_orbit();
                 }
+                self.idle = 0.;
                 self.prefs.boxed = !self.prefs.boxed;
                 self.flip = 1.;
                 self.dirty = true;
@@ -414,11 +461,6 @@ impl Museum {
                 }
                 self.remember();
                 self.flash = 1.;
-                if added {
-                    self.toast("已加入收藏", "Added to favorites")
-                } else {
-                    self.toast("已移出收藏", "Removed from favorites")
-                }
                 return Outcome {
                     sound: Some(if added { Cue::Favorite } else { Cue::Back }),
                     pulse: 23,
@@ -427,32 +469,18 @@ impl Museum {
             }
             A => {
                 match self.source {
-                    Source::Library => {
+                    Source::Library | Source::Tour => {
                         self.remember();
                         self.launch = Some(0.);
                         self.slide = 0.;
                         return Outcome {
-                            sound: Some(Cue::Snap),
-                            pulse: 36,
+                            sound: Some(Cue::Tick),
+                            pulse: 0,
                             ..Outcome::default()
                         };
                     }
-                    Source::Tour => {
-                        self.toast(
-                            "导览展品 · 安装 RAG 游戏后即可游玩",
-                            "Exhibit only · install a RAG game to play",
-                        );
-                        self.inspect = true;
-                        return Outcome::cue(Cue::Bloom);
-                    }
-                    Source::Preview => self.toast(
-                        "只读试用 · 请从已安装的应用进入",
-                        "Read-only preview · open the installed launcher",
-                    ),
-                    _ => self.toast(
-                        "请在应用权限中允许启动应用",
-                        "Enable Launch apps in Permissions",
-                    ),
+                    Source::Preview => self.toast("试用模式仅供浏览", "Preview only"),
+                    _ => self.toast("请开启启动权限", "Allow app launches"),
                 }
                 return Outcome::cue(Cue::Back);
             }
@@ -470,7 +498,9 @@ impl Museum {
                         let row = cycle(self.cursor / columns, dir, len.div_ceil(columns));
                         (row * columns + self.cursor % columns).min(len - 1)
                     }
-                    (View::List, Left | Right) if len > 6 => cycle(self.cursor, dir * 6, len),
+                    (View::List, Left | Right) if len > columns => {
+                        cycle(self.cursor, dir * columns as isize, len)
+                    }
                     _ => cycle(self.cursor, dir, len),
                 };
                 if self.prefs.view == View::Stage {
@@ -486,6 +516,9 @@ impl Museum {
     pub fn tick(&mut self, dt: f32) -> Outcome {
         if !self.prefs.still {
             self.elapsed += dt;
+            if self.menu.is_none() {
+                self.idle += dt;
+            }
         }
         self.flash = (self.flash - dt * 2.8).max(0.);
         if let Some((_, left)) = self.message.as_mut() {
@@ -503,24 +536,58 @@ impl Museum {
         let turn = self.remaining_turn * (1. - factor);
         self.yaw += turn;
         self.remaining_turn -= turn;
-        self.slide *= factor;
+        // Stop within a fraction of a card after fast repeat or a reversal.
+        self.slide *= if self.prefs.still {
+            0.
+        } else {
+            (-dt * 22.).exp()
+        };
+        if self.slide.abs() < 0.001 {
+            self.slide = 0.;
+        }
         self.flip *= factor;
         if let Some(progress) = self.launch.as_mut() {
             let before = *progress;
-            *progress += dt / if self.prefs.still { 0.18 } else { 0.46 };
+            *progress += dt / if self.prefs.still { 0.18 } else { 0.64 };
             if *progress >= 1. {
                 self.launch = None;
+                if self.source == Source::Tour {
+                    self.screening = true;
+                    self.parallax = true;
+                    self.preview_offset = 0.;
+                    self.idle = 0.;
+                    return Outcome::default();
+                }
                 return Outcome::command(Intent::Launch);
             }
-            if before < 0.55 && *progress >= 0.55 {
+            if before < 0.57 && *progress >= 0.57 {
+                return Outcome {
+                    sound: Some(if self.prefs.still {
+                        Cue::QuickLatch
+                    } else {
+                        Cue::Snap
+                    }),
+                    pulse: 35,
+                    ..Outcome::default()
+                };
+            }
+            if !self.prefs.still && before < 0.66 && *progress >= 0.66 {
                 return Outcome {
                     sound: Some(Cue::Bloom),
-                    pulse: 26,
+                    pulse: 14,
                     ..Outcome::default()
                 };
             }
         }
         Outcome::default()
+    }
+}
+fn hall_index(platform: Platform) -> usize {
+    match platform {
+        Platform::Gba => 1,
+        Platform::Gb => 2,
+        Platform::Gbc => 3,
+        Platform::Nes => 4,
     }
 }
 fn cycle(current: usize, delta: isize, len: usize) -> usize {
@@ -635,6 +702,84 @@ mod tests {
         tap(&mut m, Up);
         assert_eq!(tap(&mut m, A), Intent::Tour);
         assert_eq!(m.menu, None);
+    }
+    #[test]
+    fn tour_previews_preserve_focus_and_never_launch() {
+        let mut m = gallery(Source::Tour);
+        tap(&mut m, Right);
+        tap(&mut m, Y);
+        tap(&mut m, A);
+        for _ in 0..42 {
+            assert_eq!(m.tick(0.016).intent, Intent::Stay)
+        }
+        assert!(m.screening && m.parallax);
+        tap(&mut m, A);
+        assert!(!m.parallax);
+        tap(&mut m, Right);
+        tap(&mut m, B);
+        assert!(!m.screening);
+        assert_eq!(m.cursor, 1);
+        assert!(m.prefs.boxed);
+    }
+    #[test]
+    fn insertion_cues_arrive_in_order_at_every_frame_rate() {
+        for hz in [20, 30, 60, 120] {
+            for still in [true, false] {
+                let mut m = gallery(Source::Library);
+                m.prefs.still = still;
+                tap(&mut m, A);
+                let mut cues = Vec::new();
+                let mut sent = 0;
+                for _ in 0..hz {
+                    let e = m.tick(1. / hz as f32);
+                    if let Some(c) = e.sound {
+                        cues.push(format!("{c:?}"))
+                    }
+                    if e.intent == Intent::Launch {
+                        sent += 1
+                    }
+                }
+                assert_eq!(sent, 1);
+                if still {
+                    assert_eq!(cues, ["QuickLatch"])
+                } else {
+                    assert_eq!(cues, ["Snap", "Bloom"])
+                }
+            }
+        }
+    }
+    #[test]
+    fn rapid_scroll_reverses_immediately_and_settles() {
+        let mut m = gallery(Source::Library);
+        for _ in 0..100 {
+            tap(&mut m, Right);
+            for _ in 0..4 {
+                m.tick(1. / 60.);
+            }
+        }
+        assert_eq!(m.cursor, 4);
+        tap(&mut m, Left);
+        assert!(m.slide < 0.);
+        assert_eq!(m.cursor, 3);
+        for _ in 0..12 {
+            m.tick(1. / 60.);
+        }
+        assert!(m.slide.abs() < 0.02);
+        assert_eq!(m.selected().unwrap().id, m.prefs.selected);
+    }
+    #[test]
+    fn v010_preferences_keep_favorites_and_readable_selection() {
+        let games = crate::catalog::tour(Path::new("."), true);
+        let prefs:Prefs=serde_json::from_str(r#"{"fav":["tour:tide"],"selected":"tour:tide","hall":3,"view":"List","theme":"Ivory","music":6,"fx":false,"rumble":false,"still":true,"boxed":true,"nes":false}"#).unwrap();
+        let mut m = Museum::new(games, prefs, Source::Library, true, None);
+        assert_eq!(m.selected().unwrap().id, "tour:tide");
+        assert_eq!(m.prefs.theme, Theme::Ivory);
+        assert!(m.prefs.fav.contains("tour:tide"));
+        assert!(m.prefs.boxed && m.prefs.still);
+        for _ in 0..240 {
+            m.tick(1. / 60.);
+        }
+        assert_eq!(m.idle, 0.);
     }
     #[test]
     fn stale_id_or_empty_install() {

@@ -85,6 +85,23 @@ pub(super) struct Program {
     screen: i32,
     pose: i32,
     plastic: i32,
+    ambient: i32,
+}
+
+// A brief foil sweep on selection and occasionally afterwards. Leave all
+// of the miniature still for the first two seconds and when motion is off.
+fn ambient(seconds: f32) -> [f32; 4] {
+    if seconds <= 0. {
+        return [0.; 4];
+    }
+    let idle = (seconds - 2.).max(0.);
+    let sweep = ((seconds % 9.5) - 0.25) / 2.2;
+    [
+        2.5 * sweep - 0.82,
+        (idle * 0.48).sin(),
+        (idle * 1.35).sin(),
+        (sweep.min(1. - sweep) * 9.).clamp(0., 1.),
+    ]
 }
 
 impl Program {
@@ -123,6 +140,7 @@ impl Program {
                 screen: location(c"screen"),
                 pose: location(c"pose"),
                 plastic: location(c"plastic"),
+                ambient: location(c"ambient"),
             }
         }
     }
@@ -142,7 +160,11 @@ impl Program {
             rl::rlEnableShader(self.id);
             rl::rlSetUniformMatrix(self.screen, screen);
             rl::rlSetUniformMatrix(self.rotation, rotation);
-            for (loc, values) in [(self.pose, frame), (self.plastic, dye)] {
+            for (loc, values) in [
+                (self.pose, frame),
+                (self.plastic, dye),
+                (self.ambient, ambient(pose.ambient)),
+            ] {
                 rl::rlSetUniform(
                     loc,
                     values.as_ptr().cast(),
@@ -175,5 +197,21 @@ impl Program {
 impl Drop for Program {
     fn drop(&mut self) {
         unsafe { rl::rlUnloadShaderProgram(self.id) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ambient;
+
+    #[test]
+    fn still_mode_and_idle_have_independent_motion() {
+        assert_eq!(ambient(0.), [0.; 4]);
+        let entry = ambient(1.);
+        assert_eq!(&entry[1..3], &[0., 0.]);
+        assert_eq!(entry[3], 1.);
+        let idle = ambient(4.);
+        assert!(idle[1] > 0. && idle[2] > 0.);
+        assert_eq!(idle[3], 0.);
     }
 }

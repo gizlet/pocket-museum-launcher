@@ -17,9 +17,10 @@ pub enum Cue {
     Back,
     Detent,
     Favorite,
+    QuickLatch,
 }
 
-const CUES: [Cue; 7] = [
+const CUES: [Cue; 8] = [
     Cue::Tick,
     Cue::Hall,
     Cue::Snap,
@@ -27,6 +28,7 @@ const CUES: [Cue; 7] = [
     Cue::Back,
     Cue::Detent,
     Cue::Favorite,
+    Cue::QuickLatch,
 ];
 
 impl Cue {
@@ -188,39 +190,70 @@ struct Clip {
 }
 
 impl Clip {
-    fn prepare(dir: &Path, cue: Cue) -> Self {
-        // Tune the sustained tones to the D-major score. Keep both distinct
-        // contacts of the cartridge latch. Shorten the held shelf note so
-        // repeated navigation sounds like separate, lightly damped taps.
-        let (file, pitch, length, gain) = match cue {
-            Cue::Tick => ("sfx_shelf_tick.mp3", 880.0 / 905.0, 0.086, 0.40),
-            Cue::Hall => ("sfx_hall_chime.mp3", 440.0 / 415.0, 1.20, 0.21),
-            Cue::Snap => ("sfx_cart_insert.mp3", 1.0, 0.62, 0.39),
-            Cue::Bloom => ("sfx_theater_bloom.mp3", 1174.66 / 1400.0, 1.58, 0.25),
-            Cue::Back => ("sfx_tray_back.mp3", 1.0, 0.14, 0.29),
-            Cue::Detent => return Self::synth(0.064, detent),
-            Cue::Favorite => return Self::synth(0.38, favorite),
-        };
-        let rate = (RATE as f32 * pitch).round() as u32;
-        let mut samples = decode(&dir.join(file), 1);
-        if matches!(cue, Cue::Snap) && samples.len() > 16_000 {
-            // Remove the quiet middle so even the 180 ms reduced-motion
-            // handoff includes the second contact at 140 ms.
-            samples.drain(4_000..16_000);
+    fn bank(dir: &Path) -> [Self; CUES.len()] {
+        let source = |name: &str| decode(&dir.join(name), 1);
+        let mut latch = source("sfx_cart_insert.mp3");
+        let power = source("sfx_theater_bloom.mp3");
+
+        // The recording peaks at 26 and 419 ms. Bring the softer return of
+        // the spring just behind the impact, keeping the original attack.
+        // Triggered at 57% of 640 ms, these land at 391 and 404 ms.
+        let offset = (RATE * 380 / 1000) as usize;
+        if let Some((first, second)) = latch.split_at_mut_checked(offset) {
+            for (sample, rebound) in first.iter_mut().zip(second) {
+                *sample += 0.48 * *rebound;
+            }
         }
-        samples.truncate((length * rate as f32) as usize);
+
+        // Tune the sustained tones to the D-major score. The power chord
+        // starts at 66%, with enough room for its tail before handoff.
+        let power_pitch = 1174.66 / 1400.0;
+        CUES.map(|cue| match cue {
+            Cue::Tick => Self::shape(
+                &source("sfx_shelf_tick.mp3"),
+                880.0 / 905.0,
+                0.068,
+                0.40,
+                55.0,
+            ),
+            Cue::Hall => Self::shape(
+                &source("sfx_hall_chime.mp3"),
+                440.0 / 415.0,
+                1.20,
+                0.21,
+                3.1,
+            ),
+            Cue::Snap => Self::shape(&latch, 1.0, 0.068, 0.39, 0.0),
+            Cue::Bloom => Self::shape(&power, power_pitch, 0.165, 0.235, 21.0),
+            Cue::Back => Self::shape(&source("sfx_tray_back.mp3"), 1.0, 0.14, 0.29, 0.0),
+            Cue::Detent => Self::synth(0.064, detent),
+            Cue::Favorite => Self::synth(0.38, favorite),
+            Cue::QuickLatch => {
+                // In the 180 ms transition, both cues can share a video frame.
+                // Mix them at the same sample rate so the click always leads.
+                let attack = latch.get((RATE / 50) as usize..).unwrap_or_default();
+                // At 22 fps only four complete 10 ms mixer blocks may fit.
+                let mut click = Self::shape(attack, power_pitch, 0.039, 0.34, 0.0);
+                let chime = Self::shape(&power, power_pitch, 0.024, 0.215, 52.0);
+                let delay = (click.rate * 15 / 1000) as usize;
+                for (sample, note) in click.samples.iter_mut().skip(delay).zip(chime.samples) {
+                    *sample += note;
+                }
+                click
+            }
+        })
+    }
+
+    fn shape(source: &[f32], pitch: f32, length: f32, gain: f32, decay: f32) -> Self {
+        let rate = (RATE as f32 * pitch).round() as u32;
+        let count = (length * rate as f32) as usize;
+        let mut samples = source[..count.min(source.len())].to_vec();
         let last = samples.len().saturating_sub(1);
         for (i, sample) in samples.iter_mut().enumerate() {
             let t = i as f32 / rate as f32;
             let attack = (t / 0.002).min(1.0);
             let release = ((last - i) as f32 / (rate as f32 * 0.018)).min(1.0);
-            let damping = match cue {
-                Cue::Tick => (-48.0 * t).exp(),
-                Cue::Hall => (-3.1 * t).exp(),
-                Cue::Bloom => 0.16 + 0.84 * (-15.0 * t).exp(),
-                _ => 1.0,
-            };
-            *sample *= gain * attack * release * damping;
+            *sample *= gain * attack * release * (-decay * t).exp();
         }
         Self { samples, rate }
     }
@@ -444,7 +477,7 @@ impl Drop for Device<'_> {
 }
 
 fn run(dir: &Path, rx: Receiver<Command>) {
-    let clips = CUES.map(|cue| Clip::prepare(dir, cue));
+    let clips = Clip::bank(dir);
     let score = std::fs::read(dir.join("bgm_museum_loop.mp3")).unwrap_or_default();
     let mut device: Option<Device<'_>> = None;
     let mut mix = Mix::INITIAL;
@@ -555,6 +588,49 @@ mod tests {
     }
 
     #[test]
+    fn latch_lands_with_the_cartridge_and_chime_clears_handoff() {
+        let clips = Clip::bank(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/audio"));
+        let peak_ms = |clip: &Clip| {
+            let (frame, _) = clip
+                .samples
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+                .unwrap();
+            frame as f32 * 1000.0 / clip.rate as f32
+        };
+        let length_ms = |clip: &Clip| clip.samples.len() as f32 * 1000.0 / clip.rate as f32;
+        let snap = &clips[Cue::Snap as usize];
+        let power = &clips[Cue::Bloom as usize];
+        let quick = &clips[Cue::QuickLatch as usize];
+        assert!(peak_ms(&clips[Cue::Tick as usize]) < 6.0);
+        // The cartridge seats at 61% of either transition.
+        assert!((640.0 * 0.57 + peak_ms(snap) - 640.0 * 0.61).abs() < 3.0);
+        assert!((180.0 * 0.57 + peak_ms(quick) - 180.0 * 0.61).abs() < 3.0);
+        // Both the spring rebound and the short power chord must be audible.
+        let peak_between = |clip: &Clip, start: u32, end: u32| {
+            let frame = |ms| (ms * clip.rate / 1000) as usize;
+            clip.samples[frame(start)..frame(end)]
+                .iter()
+                .map(|x| x.abs())
+                .fold(0.0, f32::max)
+        };
+        assert!(peak_between(snap, 37, 41) > 0.1);
+        assert!(peak_between(quick, 25, 31) > 0.04);
+        // Test the actual gap between the trigger frame and handoff, including
+        // the frame on which the reduced-motion UI first advances its clock.
+        for fps in [20.0_f32, 22.0, 30.0, 60.0] {
+            let window = |ms: f32, trigger: f32| {
+                let frames = ms * fps / 1000.0;
+                let ms = (frames.ceil() - (trigger * frames).ceil()) * 1000.0 / fps;
+                (ms / 10.0).floor() * 10.0
+            };
+            assert!(length_ms(power) < window(640.0, 0.66));
+            assert!(length_ms(quick) < window(180.0, 0.57));
+        }
+    }
+
+    #[test]
     fn bundled_audio_decodes_without_hardware_and_leaves_headroom() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/audio");
         let peak = |samples: &[f32]| samples.iter().map(|v| v.abs()).fold(0.0, f32::max);
@@ -564,8 +640,7 @@ mod tests {
             assert!((score[channel] - score[score.len() - 2 + channel]).abs() < 0.02);
         }
         let bed = peak(&score) * MUSIC_GAIN;
-        for cue in CUES {
-            let clip = Clip::prepare(&dir, cue);
+        for (cue, clip) in CUES.into_iter().zip(Clip::bank(&dir)) {
             let loudest = peak(&clip.samples);
             assert!(
                 loudest > 0.03 && loudest + bed < 1.0,
@@ -573,10 +648,6 @@ mod tests {
             );
             assert!(clip.samples[0].abs() < 0.001);
             assert!(clip.samples.last().unwrap().abs() < 0.001);
-            if matches!(cue, Cue::Snap) {
-                let latch = &clip.samples[RATE as usize / 10..RATE as usize * 18 / 100];
-                assert!(peak(latch) > 0.2);
-            }
         }
     }
 }

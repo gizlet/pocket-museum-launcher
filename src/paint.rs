@@ -32,9 +32,6 @@ pub fn round(r: Rectangle, c: Color) {
 pub fn panel(r: Rectangle, c: Color) {
     unsafe { rl::DrawRectangleRounded(r, 0.18, 4, c) }
 }
-pub fn stroke(r: Rectangle, c: Color) {
-    unsafe { rl::DrawRectangleRoundedLinesEx(r, 0.18, 4, 2., c) }
-}
 pub fn image(t: Texture2D, r: Rectangle, c: Color) {
     unsafe {
         rl::DrawTexturePro(
@@ -86,20 +83,25 @@ pub struct Type {
     pub bold: Font,
 }
 impl Type {
-    pub fn new(assets: &Path, games: &[Game]) -> Self {
+    pub fn new(assets: &Path, games: &[Game], selected: Option<&Game>) -> Self {
         let mut chars: BTreeSet<i32> = (32..=126).collect();
         for s in [
             include_str!("ui.rs"),
             include_str!("state.rs"),
             include_str!("catalog.rs"),
+            include_str!("insert.rs"),
             include_str!("main.rs"),
             "… · — ‹ › ★",
         ] {
             chars.extend(s.chars().filter(|c| !c.is_ascii()).map(|c| c as i32));
         }
-        chars.extend([0xe2a8, 0xe1da, 0xe45a, 0xe138, 0xe13a, 0xe270, 0xe46a]);
-        // Keep the 44px atlas within 2048 squared even for very large libraries.
-        for g in games {
+        chars.extend([
+            0xe2a8, 0xe1da, 0xe45a, 0xe138, 0xe13a, 0xe270, 0xe46a, 0xe464, 0xe2f0,
+        ]);
+        // Body text is limited to UI controls. Keep space in the high-resolution
+        // atlas for titles, including those in a restored, distant hall.
+        let body_codes: Vec<i32> = chars.iter().copied().collect();
+        for g in selected.into_iter().chain(games) {
             if chars.len() > 1150 {
                 break;
             }
@@ -112,7 +114,7 @@ impl Type {
             );
         }
         let codes: Vec<i32> = chars.into_iter().collect();
-        let load = |name: &str, px: i32| {
+        let load = |name: &str, px: i32, codes: &[i32]| {
             let path = std::env::var_os("GIZLET_FONT_DIR")
                 .map(|p| Path::new(&p).join(name))
                 .filter(|p| p.is_file())
@@ -123,9 +125,16 @@ impl Type {
             filter(font.texture);
             font
         };
+        let (width, height) = unsafe { (rl::GetScreenWidth(), rl::GetScreenHeight()) };
+        let logical = (width as f32 / 640.).min(height as f32 / 480.);
+        // Keep the common 480p title at its native raster size, and avoid
+        // excessive magnification on a 768p panel. Large libraries trade
+        // oversampling for more glyphs within the same atlas budget.
+        let cap = if codes.len() <= 550 { 68. } else { 44. };
+        let px = (logical * 42.).round().clamp(42., cap) as i32;
         Self {
-            body: load("GizletSans-Regular.ttf", 30),
-            bold: load("GizletSans-Bold.ttf", 44),
+            body: load("GizletSans-Regular.ttf", 30, &body_codes),
+            bold: load("GizletSans-Bold.ttf", px, &codes),
         }
     }
 }
@@ -138,19 +147,41 @@ impl Drop for Type {
     }
 }
 
-// Store a UTF-8 label and the trailing C null in a bounded stack buffer.
+// A bounded NUL-terminated UTF-8 label. Strip line controls from package
+// titles so a hand-edited manifest cannot add a second row of UI.
 fn label(s: &str) -> [u8; 512] {
     let mut buf = [0; 512];
-    let mut n = 511.min(s.len());
+    let mut n = 508.min(s.len());
     while !s.is_char_boundary(n) {
-        n -= 1
+        n -= 1;
     }
     buf[..n].copy_from_slice(&s.as_bytes()[..n]);
+    for b in &mut buf[..n] {
+        if b.is_ascii_control() {
+            *b = b' ';
+        }
+    }
+    if n < s.len() {
+        buf[n..n + 3].copy_from_slice("…".as_bytes());
+    }
     buf
 }
+
 #[derive(Clone, Copy)]
 pub struct Ink(pub Font, pub f32, pub Color);
 impl Ink {
+    fn px(self) -> f32 {
+        self.1.round().max(1.)
+    }
+    fn spacing(self) -> f32 {
+        (self.px() / 32.).min(1.)
+    }
+    fn measure(self, bytes: &[u8; 512]) -> f32 {
+        unsafe { rl::MeasureTextEx(self.0, bytes.as_ptr().cast(), self.px(), self.spacing()).x }
+    }
+    pub fn width(self, s: &str) -> f32 {
+        self.measure(&label(s))
+    }
     pub fn at(self, x: f32, y: f32, s: &str) {
         self.draw(x, y, 0., s, f32::INFINITY)
     }
@@ -160,44 +191,119 @@ impl Ink {
     pub fn right(self, x: f32, y: f32, s: &str) {
         self.draw(x, y, 1., s, f32::INFINITY)
     }
-    pub fn draw(self, x: f32, y: f32, anchor: f32, s: &str, max: f32) {
-        let mut buf = label(s);
-        let mut px = self.1.round().max(1.);
-        let step = (px / 30.).min(1.);
-        let width = |buf: &[u8], size| unsafe {
-            rl::MeasureTextEx(self.0, buf.as_ptr().cast(), size, step).x
+    fn paint(self, x: f32, y: f32, b: &[u8; 512]) {
+        let pos = Vector2 {
+            x: x.round(),
+            y: (y - self.px() * 0.5).round(),
         };
-        let mut w = width(&buf, px);
-        if w > max {
-            px = (px * max / w).max(px * 0.8).round();
-            w = width(&buf, px);
-            if w > max {
-                let mut n = s.len().min(506);
-                while n > 0 {
-                    n -= 1;
-                    if !s.is_char_boundary(n) {
-                        continue;
-                    }
-                    buf[n..n + 4].copy_from_slice(b"...\0");
-                    w = width(&buf, px);
-                    if w <= max {
-                        break;
-                    }
-                }
-            }
-        }
         unsafe {
             rl::DrawTextEx(
                 self.0,
-                buf.as_ptr().cast(),
-                Vector2 {
-                    x: (x - w * anchor).round(),
-                    y: (y - px * 0.5).round(),
-                },
-                px,
-                step,
+                b.as_ptr().cast(),
+                pos,
+                self.px(),
+                self.spacing(),
                 self.2,
             )
         }
+    }
+    // Keep an even type scale throughout a grid. No per-title font shrinking.
+    pub fn draw(self, x: f32, y: f32, anchor: f32, s: &str, max: f32) {
+        let mut buf = label(s);
+        if anchor == 0. && !max.is_finite() {
+            self.paint(x, y, &buf);
+            return;
+        }
+        let mut w = self.measure(&buf);
+        if w > max {
+            let base = buf;
+            let len = base.iter().position(|v| *v == 0).unwrap();
+            let s = std::str::from_utf8(&base[..len]).expect("label preserves UTF-8");
+            let mut lo = 0;
+            let mut hi = len.min(buf.len() - 4);
+            while lo < hi {
+                let n = (lo + hi).div_ceil(2);
+                let mut cut = n;
+                while !s.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                buf[..cut].copy_from_slice(&base[..cut]);
+                buf[cut..cut + 4].copy_from_slice("…\0".as_bytes());
+                if self.measure(&buf) <= max {
+                    lo = n;
+                } else {
+                    hi = n - 1;
+                }
+            }
+            while !s.is_char_boundary(lo) {
+                lo -= 1;
+            }
+            buf[..lo].copy_from_slice(&base[..lo]);
+            buf[lo..lo + 4].copy_from_slice("…\0".as_bytes());
+            w = self.measure(&buf);
+            if w > max {
+                return;
+            }
+        }
+        self.paint(x - w * anchor, y, &buf);
+    }
+    pub fn title(self, center: f32, y: f32, max: f32, s: &str, idle: f32, still: bool) {
+        let b = label(s);
+        let width = self.measure(&b);
+        if width <= max {
+            self.paint(center - width / 2., y, &b);
+            return;
+        }
+        if still {
+            self.draw(center, y, 0.5, s, max);
+            return;
+        }
+        let travel = width - max;
+        let offset = pan(travel, idle, self.px());
+        let x = (center - max / 2.).round();
+        unsafe {
+            rl::BeginScissorMode(
+                x as i32,
+                (y - self.px() * 0.62).floor() as i32,
+                max.floor() as i32,
+                (self.px() * 1.26).ceil() as i32,
+            )
+        }
+        self.paint(x - offset, y, &b);
+        unsafe { rl::EndScissorMode() }
+    }
+}
+// Allow one second to take in a title. Pause at both ends, then reverse.
+fn pan(distance: f32, seconds: f32, size: f32) -> f32 {
+    let run = (distance / (size * 1.09)).max(0.5);
+    let half = run + 1.05;
+    let t = seconds.rem_euclid(half * 2.);
+    let f = ((t.rem_euclid(half) - 1.05) / run).clamp(0., 1.);
+    if t < half {
+        distance * f
+    } else {
+        distance * (1. - f)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn dimensions_and_utf8_stay_safe() {
+        let b = label(&format!("\t\n\0{}", "海".repeat(500)));
+        let s = std::ffi::CStr::from_bytes_until_nul(&b)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(s.starts_with("   海") && s.ends_with('…'));
+    }
+    #[test]
+    fn a_long_name_starts_still_and_stops_at_both_ends() {
+        for t in [0., 0.25, 1.] {
+            assert_eq!(pan(109., t, 50.), 0.)
+        }
+        assert!((pan(109., 2.05, 50.) - 54.5).abs() < 0.001);
+        assert_eq!(pan(109., 3.65, 50.), 109.);
+        assert!(pan(109., 6.1, 50.) < 0.001);
     }
 }

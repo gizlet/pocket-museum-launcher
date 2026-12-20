@@ -4,8 +4,10 @@ mod controls;
 mod covers;
 mod exhibit;
 mod host;
+mod insert;
 mod paint;
 mod state;
+mod theater;
 mod ui;
 
 use audio::Audio;
@@ -38,6 +40,7 @@ struct Options {
     silent: bool,
     zh: bool,
     capture: Option<PathBuf>,
+    proof: bool,
     profile: usize,
 }
 impl Options {
@@ -60,6 +63,7 @@ impl Options {
                 .unwrap_or_else(|_| "en".into())
                 .starts_with("zh"),
             capture: None,
+            proof: false,
             profile: 0,
         };
         while let Some(arg) = args.next() {
@@ -72,7 +76,8 @@ impl Options {
                 "--list" => opts.list = true,
                 "--silent" => opts.silent = true,
                 "--lang" if !KMS => opts.zh = value()?.starts_with("zh"),
-                "--capture" if !KMS => {
+                "--capture" | "--proof" if !KMS => {
+                    opts.proof = arg == "--proof";
                     opts.demo = true;
                     opts.capture = Some(value()?.into())
                 }
@@ -154,8 +159,28 @@ fn capture(
     render: &mut Renderer,
     w: i32,
     h: i32,
+    proof: bool,
 ) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let mut save = |name: &str, m: &Museum| -> Result<(), String> {
+        for _ in 0..3 {
+            render.draw(m, w, h)
+        }
+        let path = dir.join(format!("{name}.png"));
+        let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
+        unsafe {
+            let img = rl::LoadImageFromScreen();
+            let ok = rl::IsImageValid(img)
+                && img.width == w
+                && img.height == h
+                && rl::ExportImage(img, c.as_ptr());
+            rl::UnloadImage(img);
+            if !ok {
+                return Err(format!("could not capture {}", path.display()));
+            }
+        }
+        Ok(())
+    };
     for (name, index, theme, view, boxed, inspect, yaw) in [
         (
             "01-gallery",
@@ -164,7 +189,7 @@ fn capture(
             View::Stage,
             false,
             false,
-            -0.13,
+            -0.10,
         ),
         (
             "02-inspect",
@@ -204,15 +229,7 @@ fn capture(
             false,
             0.,
         ),
-        (
-            "08-advance",
-            4,
-            Theme::Night,
-            View::Stage,
-            false,
-            false,
-            0.58,
-        ),
+        ("08-theater", 0, Theme::Night, View::Stage, false, false, 0.),
     ] {
         m.cursor = index;
         m.prefs.theme = theme;
@@ -222,23 +239,53 @@ fn capture(
         m.zoom = f32::from(inspect);
         m.yaw = yaw;
         m.elapsed = 0.4;
+        m.idle = 3.7;
         m.menu = (name == "07-settings").then_some(0);
-        for _ in 0..3 {
-            render.draw(m, w, h)
+        m.screening = name == "08-theater";
+        save(name, m)?;
+    }
+    if proof {
+        m.parallax = false;
+        save("flat", m)?;
+        m.screening = false;
+        for (i, p) in [0.0, 0.25, 0.47, 0.61, 0.71, 0.9].into_iter().enumerate() {
+            m.launch = Some(p);
+            save(&format!("insert-{i}"), m)?;
         }
-        let path = dir.join(format!("{name}.png"));
-        let c = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
-        unsafe {
-            let img = rl::LoadImageFromScreen();
-            let ok = rl::IsImageValid(img)
-                && img.width == w
-                && img.height == h
-                && rl::ExportImage(img, c.as_ptr());
-            rl::UnloadImage(img);
-            if !ok {
-                return Err(format!("could not capture {}", path.display()));
-            }
+        m.launch = None;
+        m.prefs.still = true;
+        m.source = Source::Library;
+        m.games[0].title =
+            "Starbound Tales · The Forgotten Observatory Beyond the Cloud Mountains".into();
+        save("long-still", m)?;
+        m.prefs.still = false;
+        m.idle = 0.;
+        save("long-first", m)?;
+        m.idle = 4.8;
+        save("long-moving", m)?;
+        m.games[0].title = "星尾物语 · 翡翠潮汐与晨星之剑 · 云上旅人 · 极光赛道".into();
+        m.idle = 0.;
+        save("long-zh", m)?;
+        m.games[0].title = "星尾物语".into();
+        for (i, g) in m.games.iter_mut().enumerate() {
+            g.serial = i + 100;
+            g.art = None;
+            g.alternative_art.clear();
         }
+        m.idle = 2.5;
+        save("no-art", m)?;
+        m.idle = 6.9;
+        save("no-art-idle", m)?;
+        m.prefs.view = View::Wall;
+        save("no-art-wall", m)?;
+        m.menu = Some(8);
+        save("settings-full", m)?;
+        m.menu = None;
+        m.items.clear();
+        m.games.clear();
+        save("empty", m)?;
+        m.source = Source::Setup;
+        save("denied", m)?;
     }
     Ok(())
 }
@@ -281,7 +328,7 @@ fn persist(m: &mut Museum, dir: Option<&Path>) {
         && let Err(e) = m.prefs.save(path)
     {
         eprintln!("Gallery preferences: {e}");
-        m.toast("未能保存偏好设置", "Could not save preferences");
+        m.toast("保存失败", "Could not save preferences");
     }
     m.dirty = false;
 }
@@ -322,17 +369,14 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         return Ok(Handoff::Exit);
     }
     if failed {
-        m.toast(
-            "未能启动，请检查运行时和游戏文件",
-            "Check the game files and RAG runtime",
-        )
+        m.toast("请检查游戏与 RAG", "Check game and RAG")
     }
     let window = Window::open(opts)?;
     let automate = opts.profile > 0 || opts.capture.is_some();
     let mut renderer = Renderer::new(&opts.assets, &m, automate);
     if let Some(dir) = &opts.capture {
         let (w, h) = window.size();
-        capture(dir, &mut m, &mut renderer, w, h)?;
+        capture(dir, &mut m, &mut renderer, w, h, opts.proof)?;
         return Ok(Handoff::Exit);
     }
     let audio = Audio::new(&opts.assets, opts.silent);
@@ -343,6 +387,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
     let started = last;
     let mut guard = true;
     let mut frames = Vec::with_capacity(opts.profile);
+    let mut slow = Vec::new();
     let mut counter = 0;
     let mut previous = None;
     let mut save_wait = 0.;
@@ -361,21 +406,27 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         };
         last = now;
         let (w, h) = window.size();
-        let columns = state::cols(w, h);
+        let columns = if m.prefs.view == View::List {
+            state::list_rows(w, h)
+        } else {
+            state::cols(w, h)
+        };
         audio.poll();
         let frame = input.read((now - started).as_secs_f64());
-        let mut press = pad.read(&frame, dt, m.inspect && m.menu.is_none());
+        let mut press = pad.read(&frame, dt, (m.inspect || m.screening) && m.menu.is_none());
         if guard {
             guard = frame.mapped.buttons.iter().any(|x| *x);
             press = Default::default()
         }
         if opts.profile > 0 {
-            let i = counter % 480;
+            let i = counter % 600;
             press.action = match i {
                 0 | 150 | 300 => Some(Button::R2),
                 90 | 187 => Some(Button::X),
                 210 | 265 => Some(Button::Y),
                 315 | 375 | 435 => Some(Button::L2),
+                438 => Some(Button::A),
+                540 => Some(Button::B),
                 _ if i % 7 == 0 && !m.inspect => Some(Button::Right),
                 _ => None,
             };
@@ -415,10 +466,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                         Ok(handoff) => break handoff,
                         Err(e) => {
                             eprintln!("Launch: {e}");
-                            m.toast(
-                                "启动失败，请检查游戏与权限",
-                                "Launch failed. Check the installation and permissions",
-                            );
+                            m.toast("请检查启动权限和游戏", "Check game and permissions");
                         }
                     }
                 }
@@ -450,14 +498,44 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
             }
             Intent::Stay => {}
         }
+        let prepared = (opts.profile > 0).then(Instant::now);
         renderer.draw(&m, w, h);
-        if opts.profile > 0 {
+        if let Some(prepared) = prepared {
             if counter >= 60 {
-                frames.push(now.elapsed().as_secs_f64() * 1000.)
+                let frame_ms = now.elapsed().as_secs_f64() * 1000.;
+                frames.push(frame_ms);
+                if frame_ms > 1000. / 60. && slow.len() < 16 {
+                    let scene = if m.launch.is_some() {
+                        "insertion"
+                    } else if m.screening {
+                        "theater"
+                    } else if m.inspect {
+                        "inspection"
+                    } else {
+                        match m.prefs.view {
+                            View::Wall => "wall",
+                            View::Stage => "stage",
+                            View::List => "catalog",
+                        }
+                    };
+                    slow.push((
+                        counter,
+                        scene,
+                        (prepared - now).as_secs_f64() * 1000.,
+                        frame_ms,
+                    ));
+                }
             }
             counter += 1;
             if frames.len() == opts.profile {
                 measure(&mut frames);
+                for (index, scene, update, frame) in slow {
+                    eprintln!(
+                        "frame {index} (phase {}) {scene}: input/update {update:.2} ms, render/present {:.2} ms",
+                        index % 600,
+                        frame - update
+                    );
+                }
                 break Handoff::Exit;
             }
         }

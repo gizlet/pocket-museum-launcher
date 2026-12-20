@@ -20,6 +20,8 @@ pub struct Pose {
     pub pitch: f32,
     pub roll: f32,
     pub light: f32,
+    /// Seconds since selection. Zero holds a still, unlit foil pass.
+    pub ambient: f32,
     pub boxed: bool,
     pub nes: bool,
 }
@@ -117,7 +119,7 @@ struct Print {
     shape: Shape,
     platform: Platform,
     title: String,
-    subtitle: String,
+    id: String,
     serial: usize,
     font: u32,
     art_size: Option<(i32, i32)>,
@@ -165,7 +167,7 @@ impl Exhibits {
                 && label.art_size == art_size
                 && label.platform == game.platform
                 && label.title == game.title
-                && label.subtitle == game.subtitle
+                && label.id == game.id
         });
         let i = hit.unwrap_or_else(|| {
             if self.labels.len() == LABEL_CAPACITY {
@@ -181,7 +183,7 @@ impl Exhibits {
                 shape,
                 platform: game.platform,
                 title: game.title.clone(),
-                subtitle: game.subtitle.clone(),
+                id: game.id.clone(),
                 serial: game.serial,
                 font: font.texture.id,
                 art_size,
