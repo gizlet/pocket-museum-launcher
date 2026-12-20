@@ -4,7 +4,8 @@
 
 Each atlas has a front, back and spine in one row, with the socket and top
 below. Monochrome plastic takes the collection colour in the shader. The GBC
-has a separate circuit board on the right that moves behind the acrylic.
+has a separate circuit board on the right that moves behind the acrylic. The
+box packs its manual and tray in a half-resolution strip beside the spine.
 """
 
 import math
@@ -86,14 +87,46 @@ class Panel:
 
     def pins(self, x, y, w, h):
         self.rect(x - 4, y - 2, w + 8, h + 4, '#21211d', 3)
-        self.rect(x, y, w, h, '#394538')
+        self.rect(x, y, w, h, '#143c37')
         for i in range(32):
-            self.rect(x + int(i * w / 32) + 2, y, round(w / 32) - 4, h, ['#654523', '#e1ac56', '#ffdf95', '#a37736'], 1)
+            left = x + round(i * w / 32) + 2
+            width = round((i + 1) * w / 32) - round(i * w / 32) - 4
+            # A chamfer, a glancing reflection and the short stroke left by
+            # the socket spring. Keep adjacent fingers individually readable.
+            self.rect(left, y, width, h, ['#785124', '#c68b3e', '#ffda74', '#fff3be', '#b07931'], 2)
+            self.rect(left, y + 2, 2, h - 4, '#fff6b5b0')
+            self.rect(left + width - 2, y + 1, 2, h - 2, '#562b1380')
+            self.rect(left + width // 2, y + h // 3 + i % 3, 1, h // 2, '#84461577')
 
     def inset(self, x, y, w, h, r):
         self.rect(x, y + 3, w, h, '#ffffff62', r)
         self.rect(x, y - 3, w, h, '#00000082', r)
         self.rect(x + 3, y + 1, w - 6, h - 4, [86, 128, 148, 165], r - 2)
+
+    def wear(self, seed):
+        # Keep handling marks at the pressure points. A faint dark line just
+        # above a lighter edge reads as a shallow scratch in the moulding.
+        w, h = self.image.size
+        rng = np.random.default_rng(seed)
+        for right in (False, True):
+            for bottom in (False, True):
+                for _ in range(11):
+                    x, y = int(rng.integers(4, 23)), int(rng.integers(9, 64))
+                    if right:
+                        x = w - x
+                    if bottom:
+                        y = h - y
+                    dx, dy = int(rng.integers(-3, 4)), int(rng.integers(-7, 11))
+                    self.pen.line((x + 1, y, x + dx + 1, y + dy), '#39261130', 1)
+                    self.pen.line((x, y, x + dx, y + dy), '#fff9e263', 2)
+        for _ in range(12):
+            x = int(rng.integers(32, w - 60))
+            y = int(rng.integers(3, 10))
+            if rng.integers(2):
+                y = h - y
+            end = x + int(rng.integers(4, 28))
+            self.pen.line((x, y, end, y - 2), '#15161037', 1)
+            self.pen.line((x, y + 1, end, y - 1), '#fff8df53', 2)
 
     def barcode(self, x, y, w, h):
         rng = np.random.default_rng(1989)
@@ -112,15 +145,47 @@ class Panel:
         self.rect(x, y, w, h, INK, r)
 
 
+def die():
+    # Greyscale relief. The shader supplies the changing colours, keeping
+    # the north star legible in the dark field at any angle.
+    p = Panel(84, 84, (27, 37))
+    for radius, colour in [(35, [251, 152, 247]), (32, 61), (30, [251, 170, 241]), (22, 53)]:
+        p.medallion(42, 42, radius, colour)
+    for i in range(16):
+        a = i * math.tau / 16
+        p.medallion(42 + round(26 * math.cos(a)), 42 + round(26 * math.sin(a)), 2, 58)
+    p.star(42, 42, 22, '#ffffff')
+    for x in (31, 53):
+        for y in (31, 53):
+            p.medallion(x, y, 2, 217)
+    return p.image
+
+
 def board():
-    p = Panel(600, 684, ('#19362e', '#365149', '#122725'))
+    p = Panel(600, 684, ('#082e29', '#26564b', '#0a2429'))
     rng = np.random.default_rng(28)
-    for i in range(47):
-        x = 38 + i * 11
-        y = int(rng.integers(48, 490))
-        p.pen.line([(x, 18), (x, y), (x + 23, y + 23), (x + 23, 576)], ('#78a482' if i % 3 else '#d8a664'), 3)
-        p.medallion(x + 23, 575, 4, '#ffcd78')
+    for i in range(45):
+        x = 39 + i * 11
+        y = 49 + i * 8 if i < 22 else 233 - (i - 22) * 6
+        p.pen.line([(x, 23), (x, y), (x + 33, y + 33), (x + 33, 572)],
+                   '#6fa880' if i % 5 else '#e0b769', 3)
+        p.medallion(x + 33, 572, 4, '#ffcd78')
+        p.medallion(x + 33, 572, 2, '#282312')
+    # Solder mask, plated vias, polarized components and silk-screen keys.
+    for x, y in [(299, 258), (297, 290), (323, 99), (525, 318), (299, 409), (303, 440)]:
+        p.rect(x - 9, y - 12, 19, 25, '#112f2b', 3)
+        p.rect(x - 7, y - 10, 15, 21, ['#fff2cf', '#8a9180', '#fff4cd'], 2)
+        p.rect(x - 7, y - 5, 15, 11, '#a36739', 1)
+    for x, y in [(84, 202), (138, 202), (192, 202), (246, 202), (300, 202), (321, 475)]:
+        p.medallion(x, y, 9, '#192e27')
+        p.medallion(x, y, 7, ['#fff6b6', '#eeb553', '#ffe39a'])
+        p.medallion(x, y, 3, '#382e1b')
+    for x, y in [(347, 302), (401, 302), (455, 302), (509, 302)]:
+        p.rect(x, y, 39, 18, ['#fff2c1', '#737363', '#ebedda'], 2)
+        p.rect(x + 9, y, 21, 18, '#492e24', 1)
     for x, y, w, h, label in [(78, 233, 198, 241, 'ROM  32 M'), (341, 345, 164, 124, 'SRAM'), (84, 74, 157, 93, 'PM  01')]:
+        p.rect(x - 19, y - 9, w + 38, h + 18, '#154138', 6)
+        p.rect(x - 19, y - 9, w + 38, h + 18, '#cace99', 6, 2)
         for k in range(12):
             p.rect(x - 14, y + 4 + k * (h - 10) // 12, w + 28, 6, ['#c6c6ab', '#797e68'])
         p.rect(x, y, w, h, ['#454847', '#111c1b', '#202a28'], 8)
@@ -132,9 +197,19 @@ def board():
         p.rect(x + 7, 510, 20, 16, '#5a4737')
     for r, color in [(106, '#151917'), (103, '#f8bf52'), (97, '#535749'), (94, ['#696f6a', '#fefddd', '#888f7f', '#f8f6d4']), (81, '#1c1c1c48')]:
         p.medallion(417, 176, r, color)
-    p.text(417, 135, '3 V', 22, '#616051')
+    p.pen.arc((330, 89, 504, 263), 196, 284, '#fffbe9', 4)
+    p.pen.arc((330, 89, 504, 263), 10, 99, '#5a604e', 4)
+    for x in (312, 490):
+        p.rect(x, 155, 31, 40, ['#424a47', '#fff9d9', '#969f93', '#d6d1a1'], 4)
+        p.medallion(x + 15, 175, 6, '#717063')
+    p.text(417, 135, '3 V', 22, '#444445')
     p.text(417, 179, '+', 52, '#4d5047')
     p.text(417, 220, 'CR 2025', 19, '#616051')
+    p.rect(78, 393, 198, 3, '#44443e')
+    p.text(177, 428, 'PM-108', 18, '#cfceb5')
+    for _ in range(24):
+        x, y = int(rng.integers(85, 255)), int(rng.integers(272, 320))
+        p.pen.line((x, y, x + 13, y - 3), '#ffffff14')
     p.pins(62, 586, 476, 91)
     return p.image
 
@@ -215,32 +290,62 @@ def shell(kind, back):
                 p.pen.polygon([(278, center - 7 + dy), (322, center - 7 + dy), (300, center + 12 + dy)], color)
         if short:
             p.pins(71, h - 17, 458, 19)
+    p.wear(h * 2 + int(back))
     if kind == 'gbc':
         a = Image.new('L', (600, h), 255)
         brush = ImageDraw.Draw(a)
+        # Optical density rises along the double wall and stiffening ribs.
+        for i, density in [(0, 205), (5, 155), (10, 72 if back else 115)]:
+            brush.rounded_rectangle((41 + i, 30 + i, 559 - i, 655 - i), 23, density)
+        for x in (56, 538):
+            p.rect(x, 46, 6, 584, '#ffffff60', 3)
+            brush.rectangle((x, 46, x + 5, 630), 181)
         if back:
-            brush.rounded_rectangle((42, 37, 558, 649), 22, 97)
+            for y in (55, 483):
+                p.rect(60, y, 480, 5, '#ffffff65', 2)
+                brush.rectangle((60, y, 540, y + 4), 157)
             brush.rectangle((106, 501, 494, 559), 255)
             brush.ellipse((279, h - 83, 321, h - 41), 255)
         else:
-            brush.rounded_rectangle((42, 27, 558, 651), 28, 124)
             brush.rounded_rectangle((86, 50, 514, 150), 44, 231)
             brush.rounded_rectangle((49, 163, 551, 609), 19, 255)
         p.image.putalpha(a)
     return p.image
 
 
+def registration(p, x, y):
+    p.pen.ellipse((x - 9, y - 9, x + 9, y + 9), outline=GOLD, width=2)
+    p.rect(x - 14, y - 1, 29, 2, GOLD)
+    p.rect(x - 1, y - 14, 2, 29, GOLD)
+
+
 def carton(back):
     p = Panel(600, 732, ('#183d3c', '#10292e', '#15242b'))
     if back:
-        p.rect(17, 15, 566, 701, GOLD, 3, 2)
-        p.text(300, 55, 'POCKET MUSEUM', 35, GOLD)
-        p.rect(41, 93, 518, 303, GOLD, 5, 2)
-        p.mount((45, 97, 510, 295, 3))
-        p.rect(44, 560, 511, 2, GOLD)
-        p.rect(353, 594, 198, 90, CREAM, 2)
-        p.barcode(366, 604, 172, 68)
-        p.star(64, 639, 14, GOLD)
+        p.rect(17, 15, 566, 701, GOLD, 5, 2)
+        p.text(300, 56, 'POCKET MUSEUM', 39, CREAM)
+        for x in (60, 540):
+            registration(p, x, 56)
+        # An illustration and two magnified details, or two miniature
+        # woodcuts beside the generated landscape when no cover is supplied.
+        for x, y, w, h in [(42, 105, 336, 273), (397, 105, 161, 126), (397, 252, 161, 126)]:
+            p.rect(x - 5, y - 5, w + 10, h + 10, GOLD, 4, 2)
+            p.mount((x, y, w, h, 3))
+        p.rect(397, 105, 161, 126, ['#233451', '#c06d4c', '#edbd80'])
+        p.medallion(480, 162, 37, '#ffe9a6')
+        for x, y in [(397, 166), (460, 196), (498, 153)]:
+            p.pen.polygon([(x, 230), (x + 30, y), (min(557, x + 70), 230)], '#183439')
+        p.rect(397, 252, 161, 126, ['#0c272c', '#2a5b60'])
+        for x, y, r in [(427, 283, 8), (480, 314, 31), (526, 343, 11), (520, 277, 7), (433, 347, 8)]:
+            p.star(x, y, r, CREAM)
+        for y in (406, 555):
+            p.rect(42, y, 516, 2, GOLD)
+        p.rect(330, 579, 227, 111, CREAM, 5)
+        p.barcode(345, 589, 197, 48)
+        for x in (345, 443, 539):
+            p.rect(x, 589, 3, 55, INK)
+        for i, color in enumerate(('#67bcc0', '#cd667c', '#efc15e', '#fff1d4', '#749d8f', '#415754')):
+            p.rect(163 + i * 22, 652, 18, 14, color)
     else:
         p.mount(SHAPES['box'][2])
         p.rect(17, 54, 566, 644, GOLD, 5, 2)
@@ -251,6 +356,73 @@ def carton(back):
         p.rect(45, 713, 510, 2, GOLD)
         for x, color in [(3, '#00000091'), (7, '#ffffff50'), (12, '#00000040')]:
             p.rect(x, 0, 4, 732, color)
+    p.wear(191 + int(back))
+    return p.image
+
+
+def manual():
+    p = Panel(600, 732, ('#295352', '#0c2026', '#162a32'))
+    p.rect(7, 7, 586, 718, '#55827d', 9, 5)
+    p.rect(15, 15, 570, 702, '#051215', 12, 8)
+    # A folded, saddle-stitched booklet. The cast shadow, exposed leaves
+    # and raised cover line up with the stepped profile in the lid mesh.
+    p.rect(45, 48, 519, 651, '#00000085', 14)
+    for inset, color in [(49, '#5b4f3b'), (51, '#b29966'), (53, '#fff7df')]:
+        p.rect(inset, inset, 600 - 2 * inset, 732 - 2 * inset, color, 7)
+    p.rect(55, 55, 490, 622, ['#ffeab4', '#fff7df', '#ffebc0'], 6)
+    p.rect(70, 73, 456, 582, '#b89553', 3, 3)
+    p.rect(89, 154, 422, 290, '#223d39', 3)
+    p.rect(96, 161, 408, 276, INK, 3)
+    p.text(300, 114, 'MANUAL', 57, '#224343')
+    for x in (124, 476):
+        p.star(x, 114, 16, '#b46437')
+    p.rect(71, 591, 454, 63, ['#255955', '#13353a'])
+    for x, c in [(58, '#43372461'), (63, '#ffffffa0'), (68, '#32191135')]:
+        p.rect(x, 65, 4, 600, c)
+    for y in (200, 505):
+        p.rect(55, y, 6, 35, ['#625532', '#ebebdf', '#514728'], 2)
+    p.pen.polygon([(491, 676), (545, 622), (545, 676)], '#bb9659')
+    p.pen.polygon([(491, 676), (491, 622), (545, 622)], '#fffaf1')
+    return p.image
+
+
+def tray():
+    p = Panel(600, 732, ('#407476', '#1a4446', '#102b33'))
+    p.rect(6, 6, 588, 720, '#99a996', 7, 3)
+    p.rect(12, 12, 576, 708, '#0b2229', 11, 6)
+    p.rect(20, 20, 560, 692, '#4f7771', 13, 3)
+    for y in (52, 680):
+        for x in (115, 359):
+            p.rect(x, y, 126, 5, '#09272d', 2)
+            p.rect(x, y + 5, 126, 3, '#ffffff33', 2)
+        p.star(300, y, 16, GOLD)
+    for x, y, r, color in [(39, 79, 34, '#517f77'), (43, 83, 32, '#112b32'),
+                            (49, 89, 29, '#1e3a3c'), (54, 94, 26, '#07181f'),
+                            (68, 108, 20, '#09141b'), (76, 116, 14, '#13272c')]:
+        p.rect(x, y, 600 - 2 * x, 732 - 2 * y, color, r)
+    # Sparse diagonal nap below the cartridge. Keep the centre unmarked.
+    for y in range(128, 609, 6):
+        for x in range(84 + y % 10, 514, 9):
+            p.pen.line((x, y + 2, x + 3, y), '#92b6a021', 2)
+    for x in (32, 568):
+        for y in (235, 497):
+            p.rect(x - 20, y - 35, 40, 78, '#061d24', 9)
+            p.rect(x - 16, y - 33, 32, 67, ['#849e91', '#4b7570', '#14363b'], 7)
+            p.rect(x - 11, y - 25, 22, 6, '#ced2a9', 3)
+            for i in range(3):
+                p.rect(x - 10, y + i * 8, 20, 4, '#11292e', 2)
+    return p.image
+
+
+def clip():
+    # Unrolled profile of a spring clip. The gold witness line is on the
+    # short bevel between its raised top and the wall inside the recess.
+    p = Panel(124, 56, ('#0e262c', '#5a8e82', '#45706d', '#274748', '#0b1d22'), 1)
+    p.rect(4, 4, 54, 48, ['#6d9487', '#3f6967', '#214444'], 7)
+    for x in (20, 28, 36):
+        p.rect(x, 10, 4, 36, '#153336', 2)
+        p.rect(x + 4, 10, 2, 36, '#79a593', 1)
+    p.rect(48, 4, 6, 48, ['#ffe7ae', '#c7954b', '#edcc79'])
     return p.image
 
 
@@ -260,11 +432,14 @@ def edges(kind, h, d):
     top = Panel(600, d, (145, 198, 170, 188, 145))
     if kind == 'box':
         side = Panel(d, h, ('#132929', '#285350', '#132c30'), 1)
-        side.rect(0, 0, d, 83, INK)
+        side.rect(0, 0, d, 121, INK)
         for x in (7, d - 9):
             side.rect(x, 0, 2, h, GOLD)
-        for y in (82, h - 86):
-            side.rect(0, y, d, 3, GOLD)
+        for y in (119, 600, 661):
+            side.rect(12, y, d - 24, 2, GOLD)
+        side.star(d // 2, 70, 29, GOLD)
+        for x in (29, d - 32):
+            side.rect(x, 0, 3, 117, '#0000005f')
         for p in (base, top):
             p.rect(0, 0, 600, d, ['#183936', '#1d4641'])
             p.rect(8, 8, 584, d - 16, GOLD, 3, 2)
@@ -286,13 +461,19 @@ def edges(kind, h, d):
 def paint(kind, h, d):
     w = 1200 + d
     acrylic = kind == 'gbc'
-    atlas = Image.new('RGBA' if acrylic else 'RGB', (w + 600 * acrylic, h + d), '#777777')
+    extra = 600 if acrylic else 320 if kind == 'box' else 0
+    atlas = Image.new('RGBA' if acrylic else 'RGB', (w + extra, h + d), '#777777')
     for back in (False, True):
         atlas.paste(carton(back) if kind == 'box' else shell(kind, back), (600 * int(back), 0))
     for panel, position in zip(edges(kind, h, d), [(1200, 0), (0, h), (600, h)]):
         atlas.paste(panel, position)
+    atlas.paste(die(), (1200, h))
     if acrylic:
         atlas.paste(board(), (w, 0))
+    elif kind == 'box':
+        for panel, y in [(manual(), 10), (tray(), 396)]:
+            atlas.paste(panel.resize((300, 366), Image.Resampling.LANCZOS), (1342, y))
+        atlas.paste(clip(), (1342, 772))
     # Use the same random grain every build. Leave enough contrast to survive a mip level.
     arr = np.array(atlas)
     noise = np.random.default_rng(h).normal(0, 1.8, (atlas.height, atlas.width, 1))

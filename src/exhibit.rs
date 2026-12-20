@@ -123,6 +123,7 @@ struct Print {
     serial: usize,
     font: u32,
     art_size: Option<(i32, i32)>,
+    manual: bool,
     mesh: Mesh,
     last_used: u64,
 }
@@ -131,6 +132,7 @@ pub struct Exhibits {
     program: Program,
     materials: [Material; 6],
     shells: [Mesh; 7],
+    cases: [Mesh; 3],
     labels: Vec<Print>,
     count: u64,
 }
@@ -147,24 +149,56 @@ impl Exhibits {
             ]
             .map(|file| Material::load(&root.join(file))),
             shells: SHAPES.map(|shape| Mesh::upload(&geometry::shell(shape))),
+            cases: [Shape::Gb, Shape::Fc, Shape::Gba]
+                .map(|card| Mesh::upload(&geometry::case(card))),
             labels: Vec::with_capacity(LABEL_CAPACITY),
             count: 0,
         }
     }
 
     pub fn draw(&mut self, game: &Game, font: rl::Font, art: Option<rl::Texture2D>, pose: Pose) {
+        self.render(game, font, art, pose, None);
+    }
+
+    /// The base stays at `pose` throughout. Draw the loose cartridge afterwards
+    /// at the same centre, 70% of the box width. The lid occludes it until clear.
+    pub fn case(
+        &mut self,
+        game: &Game,
+        font: rl::Font,
+        art: Option<rl::Texture2D>,
+        pose: Pose,
+        open: f32,
+    ) {
+        let pose = Pose {
+            boxed: true,
+            ..pose
+        };
+        self.render(game, font, art, pose, (open > 0.).then_some(open.min(1.)));
+    }
+
+    fn render(
+        &mut self,
+        game: &Game,
+        font: rl::Font,
+        art: Option<rl::Texture2D>,
+        pose: Pose,
+        open: Option<f32>,
+    ) {
         if pose.width <= 0. {
             return;
         }
         let shape = Shape::for_game(game.platform, pose.boxed, pose.nes);
         let art = art.filter(|t| t.id != 0 && t.width > 0 && t.height > 0);
         let art_size = art.map(|t| (t.width, t.height));
+        let manual = open.is_some();
         self.count += 1;
         let hit = self.labels.iter().position(|label| {
             label.serial == game.serial
                 && label.shape == shape
                 && label.font == font.texture.id
                 && label.art_size == art_size
+                && label.manual == manual
                 && label.platform == game.platform
                 && label.title == game.title
                 && label.id == game.id
@@ -187,13 +221,23 @@ impl Exhibits {
                 serial: game.serial,
                 font: font.texture.id,
                 art_size,
-                mesh: Mesh::upload(&print::layout(game, font, shape, art_size)),
+                manual,
+                mesh: Mesh::upload(&print::layout(game, font, shape, art_size, manual)),
                 last_used: self.count,
             });
             self.labels.len() - 1
         });
         self.labels[i].last_used = self.count;
         let atlas = &self.materials[(shape as usize).min(Shape::Box as usize)];
+        let shell = if manual {
+            match Shape::for_game(game.platform, false, pose.nes) {
+                Shape::Fc => &self.cases[1],
+                Shape::Gba => &self.cases[2],
+                _ => &self.cases[0],
+            }
+        } else {
+            &self.shells[shape as usize]
+        };
         self.program.draw(
             pose,
             shape.dye(&game.id),
@@ -202,8 +246,9 @@ impl Exhibits {
                 art.map_or(atlas.0.id, |texture| texture.id),
                 font.texture.id,
             ],
-            &self.shells[shape as usize],
+            shell,
             &self.labels[i].mesh,
+            open,
         );
     }
 }

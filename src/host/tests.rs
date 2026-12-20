@@ -431,39 +431,63 @@ fn explicit_zip_may_be_mounted_at_launch_but_empty_public_zip_is_rejected() {
     assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Gbc);
 }
 
-fn session(
+fn request(server: &mut BufReader<UnixStream>, method: &str, params: Value) -> u64 {
+    let mut line = String::new();
+    server.read_line(&mut line).unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["method"], method);
+    assert_eq!(request["params"], params);
+    request["id"].as_u64().unwrap()
+}
+
+fn send(server: &mut BufReader<UnixStream>, message: Value) {
+    writeln!(server.get_mut(), "{message}").unwrap();
+}
+
+fn socket_session(
     greeting: Value,
-    exchanges: Vec<(&'static str, Value, Value)>,
+    serve: impl FnOnce(&mut BufReader<UnixStream>) + Send + 'static,
     run: impl FnOnce(&mut Host),
 ) {
-    let (socket, mut server) = UnixStream::pair().unwrap();
+    let (socket, server) = UnixStream::pair().unwrap();
     server
         .set_read_timeout(Some(Duration::from_secs(3)))
         .unwrap();
     let worker = std::thread::spawn(move || {
-        let mut lines = BufReader::new(server.try_clone().unwrap()).lines();
-        writeln!(server, "{greeting}").unwrap();
-        for (method, params, reply) in exchanges {
-            let request: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
-            assert_eq!(request["method"], method);
-            assert_eq!(request["params"], params);
-            let id = &request["id"];
-            let response = if reply["type"] == "event" {
-                reply
-            } else if reply.get("error").is_some() {
-                json!({"id": id, "ok": false, "error": reply["error"]})
-            } else {
-                json!({"id": id, "ok": true, "result": reply})
-            };
-            writeln!(server, "{response}").unwrap();
-        }
-        assert!(lines.next().is_none(), "unexpected extra request");
+        let mut server = BufReader::new(server);
+        send(&mut server, greeting);
+        serve(&mut server);
+        assert!(server.lines().next().is_none(), "unexpected extra request");
     });
     let (proxy, greeting) = Proxy::connect(socket).unwrap();
     let mut host = Host::new(Connection::Socket(proxy), greeting);
     run(&mut host);
     drop(host);
     worker.join().unwrap();
+}
+
+fn session(
+    greeting: Value,
+    exchanges: Vec<(&'static str, Value, Value)>,
+    run: impl FnOnce(&mut Host),
+) {
+    socket_session(
+        greeting,
+        move |server| {
+            for (method, params, reply) in exchanges {
+                let id = request(server, method, params);
+                let response = if reply["type"] == "event" {
+                    reply
+                } else if reply.get("error").is_some() {
+                    json!({"id": id, "ok": false, "error": reply["error"]})
+                } else {
+                    json!({"id": id, "ok": true, "result": reply})
+                };
+                send(server, response);
+            }
+        },
+        run,
+    );
 }
 
 #[test]
@@ -575,9 +599,10 @@ fn external_rom_confirmation_requires_a_legacy_binding_and_never_overrides_the_h
             ));
         }
         session(
-            hello("launcher", &["apps.read", "apps.launch"]),
+            hello("launcher", &["apps.read", "apps.launch", "system.open"]),
             calls,
             |host| {
+                assert!(host.can_open());
                 host.library.root = f.lib.root.clone();
                 let game = host.games().unwrap().pop().unwrap();
                 assert!(matches!(
@@ -748,6 +773,8 @@ fn secondary_requires_verified_unconfigured_adult_app_and_exact_arguments() {
         hello("preview", &[]),
         hello("launcher", &[]),
         hello("app", &["apps.read"]),
+        hello("app", &["system.open"]),
+        hello("app", &["status.read"]),
         json!({}),
     ] {
         assert!(check_secondary(message).is_err());
@@ -757,6 +784,12 @@ fn secondary_requires_verified_unconfigured_adult_app_and_exact_arguments() {
         secondary_rows(b"bad\n../invalid.id\t1\tSkip\ndev.mock.star-patrol\t1.0.0\tStar Patrol\n");
     assert_eq!(rows.len(), 1);
     let mut host = Host::new(Connection::Secondary, greeting);
+    assert!(host.can_launch());
+    assert!(!host.can_open());
+    assert!(host.open(Page::Store, None).is_err());
+    host.read_status();
+    assert_eq!(host.status().percent, None);
+    assert_eq!(host.status().online, None);
     let game = host.library.game(&app(), 1).unwrap();
     assert!(host.launch(&game, Launch::Play).is_err());
     host.listed.insert(ID.into(), game.platform);
@@ -771,5 +804,376 @@ fn secondary_requires_verified_unconfigured_adult_app_and_exact_arguments() {
     assert_eq!(
         command.get_args().collect::<Vec<_>>(),
         ["run", ID, "--mode=hd2d-dynamic"]
+    );
+}
+
+#[test]
+fn only_host_timestamps_are_used_and_unknown_dates_stay_zero() {
+    let library = Library::new(None);
+    let mut row = app();
+    for (installed, played, expected) in [
+        (
+            json!(1797300000),
+            json!(1797408720),
+            (1797300000, 1797408720),
+        ),
+        (json!(-1), Value::Null, (0, 0)),
+        (json!("42"), json!(0.5), (0, 0)),
+    ] {
+        row["installed_at"] = installed;
+        row["last_played_at"] = played;
+        let game = library.game(&row, 1).unwrap();
+        assert_eq!((game.installed_at, game.last_played_at), expected);
+    }
+}
+
+#[test]
+fn only_a_successful_listed_launcher_return_counts_once_across_refreshes() {
+    let mut greeting = hello("launcher", &["apps.read", "apps.launch"]);
+    greeting["return_context"] = json!({"reason":"app_exit", "app_id":ID,
+        "duration_secs":1420, "exit_code":0, "backgrounded":false});
+    let list = ("apps.list", json!({}), json!({"apps":[app()]}));
+    session(greeting.clone(), vec![list.clone(), list.clone()], |host| {
+        assert_eq!(host.returned_play(), None);
+        host.games().unwrap();
+        assert_eq!(host.returned_play(), Some((ID, 1420)));
+        host.games().unwrap();
+        assert_eq!(host.returned_play(), None);
+        assert_eq!(host.returned_id(), Some(ID));
+    });
+    for (key, value) in [
+        ("reason", json!("app_background")),
+        ("reason", json!("system_page")),
+        ("backgrounded", json!(true)),
+        ("skipped", json!(true)),
+        ("exit_code", json!(1)),
+        ("exit_code", Value::Null),
+        ("duration_secs", json!(0)),
+        ("duration_secs", json!(-2)),
+        ("duration_secs", Value::Null),
+        ("app_id", json!("tour:star")),
+        ("app_id", json!("dev.mock.unlisted")),
+    ] {
+        let mut invalid = greeting.clone();
+        invalid["return_context"][key] = value;
+        session(invalid, vec![list.clone()], |host| {
+            host.games().unwrap();
+            assert_eq!(host.returned_play(), None, "{key}");
+        });
+    }
+    for mode in ["app", "preview"] {
+        greeting["mode"] = mode.into();
+        session(greeting.clone(), vec![list.clone()], |host| {
+            host.games().unwrap();
+            assert_eq!(host.returned_play(), None);
+        });
+    }
+}
+
+#[test]
+fn system_pages_are_unavailable_in_preview_kids_and_ungranted_sessions() {
+    let mut kid = hello("launcher", &["system.open", "apps.read", "apps.launch"]);
+    kid["kids_mode"] = true.into();
+    for greeting in [
+        kid,
+        hello("preview", &["system.open"]),
+        hello("app", &["apps.read", "apps.launch"]),
+    ] {
+        session(greeting, vec![], |host| {
+            assert!(!host.can_open());
+            for page in [Page::Settings, Page::Store, Page::Storage, Page::Details] {
+                assert!(host.open(page, None).is_err());
+            }
+            assert!(!host.should_exit());
+        });
+    }
+}
+
+#[test]
+fn system_pages_use_fixed_targets_and_require_the_exact_handoff() {
+    for (page, target) in [
+        (Page::Settings, "settings"),
+        (Page::Store, "store"),
+        (Page::Storage, "settings/assets"),
+    ] {
+        session(
+            hello("app", &["system.open"]),
+            vec![
+                (
+                    "system.open",
+                    json!({"target":target}),
+                    json!({"handoff":"exit_to_run"}),
+                ),
+                (
+                    "system.open",
+                    json!({"target":target}),
+                    json!({"handoff":"exit_to_system"}),
+                ),
+            ],
+            |host| {
+                assert!(host.can_open());
+                assert!(!host.can_launch());
+                assert!(host.games().is_err());
+                assert!(host.open(page, None).is_err());
+                assert!(!host.should_exit());
+                assert!(matches!(host.open(page, None), Ok(Handoff::Exit)));
+            },
+        );
+    }
+}
+
+#[test]
+fn details_rechecks_id_and_platform_without_requiring_a_playable_rom() {
+    let mut missing = app();
+    missing["playability"] = json!("missing");
+    session(
+        hello("launcher", &["system.open", "apps.read"]),
+        vec![
+            ("apps.list", json!({}), json!({"apps":[missing]})),
+            ("apps.get", json!({"id":ID}), json!({"app":missing})),
+            (
+                "system.open",
+                json!({"target":format!("app_detail/{ID}")}),
+                json!({"handoff":"exit_to_system"}),
+            ),
+        ],
+        |host| {
+            let game = host.games().unwrap().pop().unwrap();
+            assert!(!host.can_launch());
+            assert_eq!(game.availability, Availability::MissingRom);
+            assert!(host.open(Page::Details, None).is_err());
+            let mut invalid = game.clone();
+            invalid.platform = Platform::Nes;
+            assert!(host.open(Page::Details, Some(&invalid)).is_err());
+            invalid.platform = game.platform;
+            for id in ["tour:star", "dev.mock.unlisted", "../store"] {
+                invalid.id = id.into();
+                assert!(host.open(Page::Details, Some(&invalid)).is_err());
+            }
+            assert!(matches!(
+                host.open(Page::Details, Some(&game)),
+                Ok(Handoff::Exit)
+            ));
+        },
+    );
+}
+
+#[test]
+fn details_rejects_replacements_and_lost_access_without_falling_back() {
+    let mut calls = vec![("apps.list", json!({}), json!({"apps":[app()]}))];
+    for (key, value) in [
+        ("id", json!("dev.mock.replacement")),
+        ("runner", json!("io.gizlet.runtime-retroarch")),
+        ("entry_extension", json!("gba")),
+        ("allowed", json!(false)),
+        ("installed", json!(false)),
+    ] {
+        let mut current = app();
+        current[key] = value;
+        calls.push(("apps.get", json!({"id":ID}), json!({"app":current})));
+    }
+    calls.push((
+        "apps.get",
+        json!({"id":ID}),
+        json!({"error":{"code":"permission_denied"}}),
+    ));
+    let attempts = calls.len() - 1;
+    calls.push(("apps.list", json!({}), json!({"apps":[]})));
+    session(
+        hello("launcher", &["system.open", "apps.read"]),
+        calls,
+        |host| {
+            let game = host.games().unwrap().pop().unwrap();
+            for _ in 0..attempts {
+                assert!(host.open(Page::Details, Some(&game)).is_err());
+            }
+            assert!(host.games().unwrap().is_empty());
+            assert!(host.open(Page::Details, Some(&game)).is_err());
+            assert!(!host.should_exit());
+        },
+    );
+}
+
+fn changed(percent: u64) -> Value {
+    json!({"type":"event", "event":"status.changed", "data":{
+        "battery":{"percent":percent,"charging":true}, "network":{"online":false}}})
+}
+
+#[test]
+fn initial_status_is_async_and_changes_share_the_rpc_queue() {
+    let mut greeting = hello("preview", &["apps.read", "status.read"]);
+    greeting["profile"]["clock_24h"] = false.into();
+    socket_session(
+        greeting,
+        |server| {
+            let initial = request(server, "status.get", json!({}));
+            // The list must be requested even while the initial snapshot is pending.
+            let id = request(server, "apps.list", json!({}));
+            assert_ne!(initial, id);
+            send(
+                server,
+                json!({"id":initial,"ok":true,"result":{
+            "battery":{"percent":83,"charging":false}, "network":{"online":true}}}),
+            );
+            send(server, json!({"id":id,"ok":true,"result":{"apps":[app()]}}));
+            let id = request(server, "apps.list", json!({}));
+            send(server, changed(82));
+            send(
+                server,
+                json!({"type":"event","event":"downloads.changed","data":{}}),
+            );
+            send(server, json!({"id":id,"ok":true,"result":{"apps":[]}}));
+        },
+        |host| {
+            host.read_status();
+            host.read_status();
+            assert_eq!(host.status().percent, None);
+            assert_eq!(host.games().unwrap().len(), 1);
+            let status = host.status();
+            assert_eq!(
+                (status.percent, status.charging, status.online),
+                (Some(83), false, Some(true))
+            );
+            assert!(!status.clock_24h);
+            host.read_status();
+            assert!(host.games().unwrap().is_empty());
+            let status = host.status();
+            assert_eq!(
+                (status.percent, status.charging, status.online),
+                (Some(82), true, Some(false))
+            );
+            assert!(!status.clock_24h);
+            assert!(!host.should_exit());
+        },
+    );
+}
+
+#[test]
+fn a_busy_status_query_still_allows_later_updates_and_unknown_readings() {
+    socket_session(
+        hello("app", &["apps.read", "status.read"]),
+        |server| {
+            let id = request(server, "status.get", json!({}));
+            send(server, json!({"id":id,"ok":false,"error":{"code":"busy"}}));
+            for event in [
+                changed(0),
+                changed(101),
+                json!({"type":"event", "event":"status.changed", "data":{"battery":null}}),
+            ] {
+                let id = request(server, "apps.list", json!({}));
+                send(server, event);
+                send(server, json!({"id":id,"ok":true,"result":{"apps":[]}}));
+            }
+        },
+        |host| {
+            host.read_status();
+            for expected in [Some(0), None, None] {
+                host.games().unwrap();
+                assert_eq!(host.status().percent, expected);
+                host.read_status();
+            }
+            assert!(!host.status().charging);
+            assert_eq!(host.status().online, None);
+        },
+    );
+}
+
+#[test]
+fn changes_while_idle_beat_stale_snapshots_and_never_drop_handoffs() {
+    socket_session(
+        hello("launcher", &["status.read"]),
+        |server| {
+            let id = request(server, "status.get", json!({}));
+            for percent in 0..=12 {
+                send(server, changed(percent));
+            }
+            send(
+                server,
+                json!({"id":id,"ok":true,"result":{"battery":{"percent":36}}}),
+            );
+            send(server, json!({"type":"event","event":"session.handoff"}));
+        },
+        |host| {
+            host.read_status();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !host.should_exit() {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::yield_now();
+            }
+            assert_eq!(host.status().percent, Some(12));
+            assert!(host.should_exit());
+        },
+    );
+}
+
+#[test]
+fn missing_or_lost_permissions_never_leak_status_or_allow_system_requests() {
+    for granted in [false, true] {
+        let mut greeting = hello("app", &["apps.read", "apps.launch", "system.open"]);
+        if granted {
+            greeting["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("status.read"));
+        }
+        greeting["profile"]["clock_24h"] = true.into();
+        socket_session(
+            greeting,
+            move |server| {
+                if granted {
+                    let id = request(server, "status.get", json!({}));
+                    send(server, changed(21));
+                    send(
+                        server,
+                        json!({"id":id,"ok":false,"error":{"code":"permission_denied"}}),
+                    );
+                }
+                let id = request(server, "system.open", json!({"target":"store"}));
+                send(server, changed(33));
+                send(
+                    server,
+                    json!({"id":id,"ok":false,"error":{"code":"permission_denied"}}),
+                );
+            },
+            |host| {
+                host.read_status();
+                assert!(host.open(Page::Store, None).is_err());
+                assert!(!host.can_open());
+                assert!(host.open(Page::Settings, None).is_err());
+                assert!(host.can_launch());
+                host.read_status();
+                let status = host.status();
+                assert_eq!(
+                    (status.percent, status.charging, status.online),
+                    (None, false, None)
+                );
+                assert!(status.clock_24h);
+                assert!(!host.should_exit());
+            },
+        );
+    }
+}
+
+#[test]
+fn system_handoff_can_interrupt_details_during_the_recheck() {
+    session(
+        hello("launcher", &["apps.read", "system.open"]),
+        vec![
+            ("apps.list", json!({}), json!({"apps":[app()]})),
+            (
+                "apps.get",
+                json!({"id":ID}),
+                json!({"type":"event","event":"session.handoff"}),
+            ),
+        ],
+        |host| {
+            let game = host.games().unwrap().pop().unwrap();
+            assert!(matches!(
+                host.open(Page::Details, Some(&game)),
+                Ok(Handoff::Exit)
+            ));
+            assert!(host.should_exit());
+            assert!(!host.can_open());
+        },
     );
 }

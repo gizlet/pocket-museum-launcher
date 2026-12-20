@@ -7,18 +7,45 @@ pub struct Pad {
     held: [f32; 4],
     repeat: [f32; 4],
     horizontal: bool,
+    shoulder: Option<(Button, f32, bool)>,
 }
 #[derive(Default, Debug)]
 pub struct Press {
     pub action: Option<Button>,
     pub orbit: (f32, f32),
+    pub page: i8,
 }
 
 fn analog(v: f32) -> f32 {
     ((v.abs() - 0.15) / 0.85).clamp(0., 1.).powf(1.6) * v.signum()
 }
 impl Pad {
-    pub fn read(&mut self, frame: &Frame, dt: f32, inspect: bool) -> Press {
+    /// Shoulder taps change halls on release. A hold stays in this hall and
+    /// turns pages, with no trailing hall change when the finger comes up.
+    pub fn sample(&mut self, frame: &Frame, dt: f32, inspect: bool, pages: bool) -> Press {
+        let mut press = self.read(frame, dt, inspect);
+        if !pages || inspect || press.action.is_some_and(|b| !matches!(b, L1 | R1)) {
+            self.shoulder = None;
+            return press;
+        }
+        if let Some(b @ (L1 | R1)) = press.action {
+            self.shoulder = Some((b, 0.30, false));
+            press.action = None;
+        }
+        if let Some((b, interval, repeated)) = self.shoulder {
+            if !frame.mapped.buttons[b as usize] {
+                self.shoulder = None;
+                press.action = (!repeated).then_some(b);
+            } else if interval <= dt {
+                press.page = if b == L1 { -1 } else { 1 };
+                self.shoulder = Some((b, 0.145, true));
+            } else {
+                self.shoulder = Some((b, interval - dt, repeated));
+            }
+        }
+        press
+    }
+    fn read(&mut self, frame: &Frame, dt: f32, inspect: bool) -> Press {
         let mut press = Press::default();
         let mut down = frame.mapped.buttons;
         let (x, y) = frame.mapped.sticks[0];
@@ -92,6 +119,29 @@ mod tests {
         f = Frame::default();
         f.presses[A as usize] = true;
         assert_eq!(k.read(&f, 0.01, false).action, Some(A));
+    }
+    #[test]
+    fn shoulder_hold_pages_without_leaking_into_tabs_or_flip() {
+        let mut pad = Pad::default();
+        let mut f = Frame::default();
+        f.mapped.buttons[R1 as usize] = true;
+        assert_eq!(pad.sample(&f, 0.016, false, true).action, None);
+        assert_eq!(
+            pad.sample(&Frame::default(), 0.016, false, true).action,
+            Some(R1)
+        );
+        let mut turns = 0;
+        for _ in 0..60 {
+            let p = pad.sample(&f, 1. / 60., false, true);
+            assert_eq!(p.action, None);
+            turns += p.page;
+        }
+        assert!((4..=6).contains(&turns));
+        assert_eq!(
+            pad.sample(&Frame::default(), 0.016, false, true).action,
+            None
+        );
+        assert_eq!(pad.sample(&f, 0.016, true, false).action, Some(R1));
     }
     #[test]
     fn diagonal_hold_does_not_spill_into_hall_changes() {

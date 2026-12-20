@@ -4,7 +4,9 @@ mod controls;
 mod covers;
 mod exhibit;
 mod host;
+mod index;
 mod insert;
+mod journal;
 mod paint;
 mod state;
 mod theater;
@@ -112,7 +114,9 @@ impl Options {
     }
 }
 
-struct Window;
+// The 3D pass flushes the 2D batch several times per frame. Rotate small
+// buffers so a new header, shadow or caption never overwrites in-flight UI.
+struct Window(Box<rl::rlRenderBatch>);
 impl Window {
     fn open(args: &Options) -> Result<Self, String> {
         use rl::ConfigFlags::*;
@@ -140,8 +144,10 @@ impl Window {
             } else {
                 60
             });
+            let mut batch = Box::new(rl::rlLoadRenderBatch(24, 1024));
+            rl::rlSetRenderBatchActive(batch.as_mut());
+            Ok(Self(batch))
         }
-        Ok(Self)
     }
     fn size(&self) -> (i32, i32) {
         unsafe { (rl::GetScreenWidth().max(1), rl::GetScreenHeight().max(1)) }
@@ -149,7 +155,12 @@ impl Window {
 }
 impl Drop for Window {
     fn drop(&mut self) {
-        unsafe { rl::CloseWindow() }
+        // Restore raylib's default before freeing the batch it points at.
+        unsafe {
+            rl::rlSetRenderBatchActive(std::ptr::null_mut());
+            rl::rlUnloadRenderBatch(*self.0);
+            rl::CloseWindow();
+        }
     }
 }
 
@@ -192,21 +203,13 @@ fn capture(
             false,
             -0.10,
         ),
-        (
-            "02-inspect",
-            3,
-            Theme::Night,
-            View::Stage,
-            false,
-            true,
-            3.91,
-        ),
+        ("02-open", 3, Theme::Night, View::Stage, true, true, 0.),
         ("03-box", 1, Theme::Ivory, View::Stage, true, false, 0.74),
         ("04-wall", 3, Theme::Walnut, View::Wall, false, false, 0.),
         (
-            "05-catalog",
+            "05-journal",
             7,
-            Theme::Ivory,
+            Theme::Walnut,
             View::List,
             false,
             false,
@@ -221,15 +224,7 @@ fn capture(
             false,
             0.57,
         ),
-        (
-            "07-settings",
-            0,
-            Theme::Night,
-            View::Stage,
-            false,
-            false,
-            0.,
-        ),
+        ("07-search", 0, Theme::Night, View::Stage, false, false, 0.),
         ("08-theater", 0, Theme::Night, View::Stage, false, false, 0.),
     ] {
         m.cursor = index;
@@ -241,7 +236,16 @@ fn capture(
         m.yaw = yaw;
         m.elapsed = 0.4;
         m.idle = 3.7;
-        m.menu = (name == "07-settings").then_some(0);
+        m.menu = (name == "07-search").then_some(0);
+        m.search = m.menu.map(|_| state::Search {
+            key: 0,
+            text: "A".into(),
+            ..Default::default()
+        });
+        m.find();
+        m.detail = name == "05-journal";
+        m.case_goal = name == "02-open";
+        m.case_open = f32::from(m.case_goal);
         m.screening = name == "08-theater";
         save(name, m)?;
     }
@@ -249,6 +253,40 @@ fn capture(
         m.parallax = false;
         save("flat", m)?;
         m.screening = false;
+        m.parallax = true;
+        m.prefs.boxed = true;
+        m.inspect = true;
+        m.zoom = 1.;
+        m.yaw = 3.74;
+        save("back", m)?;
+        m.yaw = 0.;
+        for slot in 0..4 {
+            m.cursor = slot;
+            for (i, open) in [0.12, 0.32, 0.50, 0.72, 1.].into_iter().enumerate() {
+                m.case_open = open;
+                m.case_goal = true;
+                save(&format!("case-{slot}-{i}"), m)?;
+            }
+        }
+        m.cursor = 7;
+        save("case-gb", m)?;
+        m.cursor = 2;
+        m.prefs.nes = true;
+        save("case-nes", m)?;
+        m.prefs.nes = false;
+        m.case_open = 0.;
+        m.case_goal = false;
+        m.cursor = 0;
+        for (i, p) in [-1., -0.8, -0.64, -0.46, -0.30, -0.14, -0.02]
+            .into_iter()
+            .enumerate()
+        {
+            m.launch = Some(p);
+            save(&format!("unbox-{i}"), m)?;
+        }
+        m.inspect = false;
+        m.zoom = 0.;
+        m.prefs.boxed = false;
         for (i, p) in [0.0, 0.25, 0.47, 0.61, 0.71, 0.9].into_iter().enumerate() {
             m.launch = Some(p);
             save(&format!("insert-{i}"), m)?;
@@ -256,7 +294,28 @@ fn capture(
         m.launch = None;
         m.prefs.still = true;
         m.source = Source::Library;
+        m.clock = "15:28".into();
+        m.device = host::DeviceStatus {
+            percent: Some(76),
+            charging: false,
+            online: Some(true),
+            clock_24h: true,
+        };
+        m.can_open = true;
+        save("device", m)?;
+        m.menu = Some(1);
+        save("drawer", m)?;
+        m.tab = state::Tab::System;
+        save("system", m)?;
+        m.tab = state::Tab::Options;
+        m.menu = Some(2);
+        save("preferences", m)?;
+        m.tab = state::Tab::Library;
+        m.menu = None;
         m.games[0].availability = Availability::MissingRom;
+        save("rom-details", m)?;
+        m.can_open = false;
+        m.device = Default::default();
         m.games[1].availability = Availability::Offline;
         m.games[2].availability = Availability::ExternalRom;
         m.games[3].availability = Availability::MissingData;
@@ -283,6 +342,7 @@ fn capture(
         for game in &mut m.games {
             game.availability = Availability::Ready;
         }
+        m.items = (0..m.games.len()).collect();
         m.games[0].title =
             "Starbound Tales · The Forgotten Observatory Beyond the Cloud Mountains".into();
         save("long-still", m)?;
@@ -306,7 +366,7 @@ fn capture(
         save("no-art-idle", m)?;
         m.prefs.view = View::Wall;
         save("no-art-wall", m)?;
-        m.menu = Some(8);
+        m.menu = Some(6);
         save("settings-full", m)?;
         m.menu = None;
         m.items.clear();
@@ -320,13 +380,18 @@ fn capture(
 
 fn tour(opts: &Options) -> Museum {
     let games = catalog::tour(&opts.assets, opts.zh);
-    let prefs = Prefs {
+    let mut prefs = Prefs {
         fav: [games[3].id.clone(), games[7].id.clone()].into(),
         ..Prefs::default()
     };
+    // Fictional exhibits have their own clearly marked sample log. This
+    // instance never reads or writes the player's journal or invokes a game.
+    for i in [0, 3, 7] {
+        prefs.journal.sample(&games[i].id, i);
+    }
     Museum::new(games, prefs, Source::Tour, opts.zh, None)
 }
-fn library(opts: &Options, host: Option<&mut Host>, prefs: Prefs) -> Museum {
+fn library(opts: &Options, host: Option<&mut Host>, mut prefs: Prefs, initial: bool) -> Museum {
     let Some(host) = host else {
         return Museum::new(vec![], prefs, Source::Unavailable, opts.zh, None);
     };
@@ -346,7 +411,21 @@ fn library(opts: &Options, host: Option<&mut Host>, prefs: Prefs) -> Museum {
             (vec![], Source::Setup)
         }
     };
-    Museum::new(games, prefs, source, opts.zh, host.returned_id())
+    let mut dirty = false;
+    let mut returned = None;
+    if initial && !opts.list && source == Source::Library {
+        returned = host.returned_id();
+        dirty = prefs.journal.pending.is_some();
+        let play = host
+            .returned_play()
+            .filter(|(id, _)| games.iter().any(|g| g.id == *id));
+        prefs.journal.finish(play, journal::now());
+    }
+    let mut museum = Museum::new(games, prefs, source, opts.zh, returned);
+    museum.dirty = dirty;
+    museum.can_open = host.can_open();
+    museum.device = host.status();
+    museum
 }
 fn persist(m: &mut Museum, dir: Option<&Path>) {
     if !m.dirty || m.source != Source::Library {
@@ -385,7 +464,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
     let mut m = if opts.demo {
         tour(opts)
     } else {
-        library(opts, host.as_mut(), prefs)
+        library(opts, host.as_mut(), prefs, true)
     };
     if opts.list {
         if matches!(m.source, Source::Unavailable | Source::Setup) && m.games.is_empty() {
@@ -396,6 +475,10 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         }
         return Ok(Handoff::Exit);
     }
+    if let Some(h) = host.as_mut() {
+        h.read_status();
+    }
+    persist(&mut m, opts.save.as_deref());
     if failed {
         m.toast("请检查游戏与 RAG", "Check game and RAG")
     }
@@ -418,6 +501,7 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
     let mut slow = Vec::new();
     let mut counter = 0;
     let mut previous = None;
+    let mut clock_minute = None;
     let mut save_wait = 0.;
     let result = loop {
         if QUIT.load(Ordering::Relaxed)
@@ -434,6 +518,22 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         };
         last = now;
         let (w, h) = window.size();
+        if m.source != Source::Tour
+            && let Some(h) = &host
+        {
+            m.device = h.status();
+            m.can_open = h.can_open();
+            if !m.can_open && m.tab == state::Tab::System {
+                m.tab = state::Tab::Library;
+                m.menu = None;
+            }
+            let seconds = journal::now();
+            if clock_minute != Some(seconds / 60) || m.clock.is_empty() {
+                clock_minute = Some(seconds / 60);
+                m.clock = journal::clock(seconds, m.device.clock_24h);
+            }
+        }
+        m.wall_rows = if h * 640 > w * 570 { 3 } else { 2 };
         let columns = if m.prefs.view == View::List {
             state::list_rows(w, h)
         } else {
@@ -441,7 +541,8 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
         };
         audio.poll();
         let frame = input.read((now - started).as_secs_f64());
-        let mut press = pad.read(&frame, dt, (m.inspect || m.screening) && m.menu.is_none());
+        let inspect = (m.inspect || m.screening) && m.menu.is_none() && !m.detail;
+        let mut press = pad.sample(&frame, dt, inspect, m.can_page() && !guard);
         if guard {
             guard = frame.mapped.buttons.iter().any(|x| *x);
             press = Default::default()
@@ -452,21 +553,25 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                 0 | 150 | 300 => Some(Button::R2),
                 90 | 187 => Some(Button::X),
                 210 | 265 => Some(Button::Y),
-                315 | 375 | 435 => Some(Button::L2),
-                438 => Some(Button::A),
-                540 => Some(Button::B),
-                _ if i % 7 == 0 && !m.inspect => Some(Button::Right),
+                116 | 315 | 375 | 435 => Some(Button::L2),
+                230 => Some(Button::Start),
+                232 | 238 | 438 => Some(Button::A),
+                137 | 248 | 258 | 540 => Some(Button::B),
+                _ if i % 7 == 0 && !m.inspect && m.menu.is_none() => Some(Button::Right),
                 _ => None,
             };
             if m.inspect {
                 press.orbit = (0.82, (i as f32 * 0.06).sin() * 0.72)
             }
         }
-        if press.action.is_some() {
+        if press.action.is_some() || press.page != 0 {
             save_wait = 0.9
         }
         let key = m.input(press, dt, columns);
         let time = m.tick(dt);
+        if let Some(game) = m.selected() {
+            audio.platform(game.platform, m.prefs.nes);
+        }
         if time.intent == Intent::Stay {
             audio.mix(m.volume(), m.prefs.fx)
         }
@@ -492,7 +597,11 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                 if let (Some(h), Some(g)) = (host.as_mut(), m.selected()) {
                     let result = if let Intent::Launch(choice) = intent {
                         match h.launch(g, choice) {
-                            Ok(handoff) => break handoff,
+                            Ok(handoff) => {
+                                m.prefs.journal.pending = Some(g.id.clone());
+                                m.dirty = true;
+                                break handoff;
+                            }
                             Err(error) => Err(error),
                         }
                     } else {
@@ -505,6 +614,20 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                         Err(e) => {
                             eprintln!("Game: {e}");
                             m.toast("请检查启动权限和游戏", "Check game and permissions");
+                        }
+                    }
+                }
+            }
+            Intent::Open(page) => {
+                if let Some(h) = host.as_mut()
+                    && m.can_open
+                    && m.source != Source::Tour
+                {
+                    match h.open(page, m.selected()) {
+                        Ok(handoff) => break handoff,
+                        Err(e) => {
+                            eprintln!("System page: {e}");
+                            m.toast("请在系统中打开", "Open from System Home");
                         }
                     }
                 }
@@ -527,7 +650,10 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                         if host.is_none() {
                             host = Host::connect().ok()
                         }
-                        library(opts, host.as_mut(), m.prefs)
+                        if let Some(h) = host.as_mut() {
+                            h.read_status();
+                        }
+                        library(opts, host.as_mut(), m.prefs, false)
                     }
                 };
                 drop(renderer);
@@ -543,8 +669,18 @@ fn session(opts: &Options, failed: bool) -> Result<Handoff, String> {
                 let frame_ms = now.elapsed().as_secs_f64() * 1000.;
                 frames.push(frame_ms);
                 if frame_ms > 1000. / 60. && slow.len() < 16 {
-                    let scene = if m.launch.is_some() {
+                    let scene = if m.launch.is_some_and(|p| p < 0.) {
+                        "unboxing"
+                    } else if m.launch.is_some() {
                         "insertion"
+                    } else if m.search.is_some() {
+                        "keyboard"
+                    } else if m.menu.is_some() {
+                        "menu"
+                    } else if m.detail {
+                        "journal"
+                    } else if m.case_open > 0. {
+                        "hinge"
                     } else if m.screening {
                         "theater"
                     } else if m.inspect {
@@ -602,9 +738,20 @@ fn main() -> Result<(), String> {
                 if QUIT.load(Ordering::Relaxed) {
                     break;
                 }
+                let started = Instant::now();
                 failed = Host::run_secondary(&id, platform, choice)
                     .map_err(|e| eprintln!("Secondary launch: {e}"))
                     .is_err();
+                if !failed && let Some(dir) = opts.save.as_deref() {
+                    let mut prefs = Prefs::load(dir);
+                    if prefs
+                        .journal
+                        .finish(Some((&id, started.elapsed().as_secs())), journal::now())
+                        && let Err(e) = prefs.save(dir)
+                    {
+                        eprintln!("Play history: {e}");
+                    }
+                }
             }
         }
     }

@@ -62,6 +62,9 @@ pub struct Game {
     pub alternative_art: Vec<PathBuf>,
     pub subtitle: String,
     pub serial: usize,
+    /// Unix seconds supplied by the current profile's host. Zero means unknown.
+    pub installed_at: u64,
+    pub last_played_at: u64,
 }
 
 /// Artwork for an explicitly selected, non-playable gallery tour. Never
@@ -89,6 +92,8 @@ pub fn tour(assets: &Path, zh: bool) -> Vec<Game> {
         alternative_art: Vec::new(),
         subtitle: en.to_uppercase(),
         serial: i + 1,
+        installed_at: 0,
+        last_played_at: 0,
     })
     .collect()
 }

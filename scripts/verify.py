@@ -26,12 +26,15 @@ with ZipFile(file) as archive:
         assert m[key]==spec[key],key
     for key in ('target','tier','entry'):
         assert m[key]==pkg[key],key
-    assert sorted(m['permissions'])==['apps.launch','apps.read']
+    assert sorted(m['permissions'])==['apps.launch','apps.read','status.read','system.open']
     assert archive.getinfo(m['entry']).external_attr>>16 & 0o111
     elf=archive.read(m['entry'])
     assert elf[:6]==b'\x7fELF\x02\x01' and int.from_bytes(elf[18:20],'little')==183
     assert b'libraylib.so.600\0' in elf
+    assert archive.read('licenses/UNICODE-LICENSE.txt')==(root/'src/index/UNICODE-LICENSE.txt').read_bytes()
     assert archive.read(m['icon'])==(root/spec['icon']).read_bytes()
+    for language,path in spec['about'].items():
+        assert archive.read('about/'+language+'.md')==(root/path).read_bytes()
     for path in spec['screenshots']:
         assert archive.read('screenshots/'+Path(path).name)==(root/path).read_bytes()
     for path in (root/'assets').rglob('*'):

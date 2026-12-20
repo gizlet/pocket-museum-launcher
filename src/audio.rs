@@ -1,5 +1,11 @@
 //! All decoding, device transitions and streaming run off the render thread.
 //! Runtime 1 owns the app socket. Only the window thread reads its cached flag.
+#[cfg(test)]
+mod export;
+mod foley;
+mod score;
+
+use crate::catalog::Platform;
 use raylib_sys as rl;
 use std::cell::Cell;
 use std::f32::consts::TAU;
@@ -18,9 +24,12 @@ pub enum Cue {
     Detent,
     Favorite,
     QuickLatch,
+    Unbox,
+    Lift,
+    Page,
 }
 
-const CUES: [Cue; 8] = [
+const CUES: [Cue; 11] = [
     Cue::Tick,
     Cue::Hall,
     Cue::Snap,
@@ -29,7 +38,21 @@ const CUES: [Cue; 8] = [
     Cue::Detent,
     Cue::Favorite,
     Cue::QuickLatch,
+    Cue::Unbox,
+    Cue::Lift,
+    Cue::Page,
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shell {
+    Fc,
+    Nes,
+    Gb,
+    Gbc,
+    Gba,
+}
+
+const SHELLS: [Shell; 5] = [Shell::Fc, Shell::Nes, Shell::Gb, Shell::Gbc, Shell::Gba];
 
 impl Cue {
     fn interval(self) -> Duration {
@@ -37,6 +60,7 @@ impl Cue {
             Self::Tick => 68,
             Self::Hall => 180,
             Self::Detent => 52,
+            Self::Page => 147,
             _ => 0,
         })
     }
@@ -46,12 +70,14 @@ impl Cue {
 struct Mix {
     music: f32,
     effects: bool,
+    shell: Shell,
 }
 
 impl Mix {
     const INITIAL: Self = Self {
         music: 0.0,
         effects: true,
+        shell: Shell::Fc,
     };
 
     fn foreground(self, other_audio: bool) -> Self {
@@ -106,13 +132,33 @@ impl Audio {
         }
     }
 
+    /// Selecting a cartridge changes the next gesture and score phrase silently.
+    pub fn platform(&self, platform: Platform, nes: bool) {
+        let shell = match platform {
+            Platform::Nes if nes => Shell::Nes,
+            Platform::Nes => Shell::Fc,
+            Platform::Gb => Shell::Gb,
+            Platform::Gbc => Shell::Gbc,
+            Platform::Gba => Shell::Gba,
+        };
+        let mix = self.requested.get();
+        if shell != mix.shell {
+            self.requested.set(Mix { shell, ..mix });
+            self.update_mix();
+        }
+    }
+
     pub fn mix(&self, music: f32, effects: bool) {
         let music = if music.is_finite() {
             music.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let mix = Mix { music, effects };
+        let mix = Mix {
+            music,
+            effects,
+            ..self.requested.get()
+        };
         if self.requested.replace(mix) != mix {
             self.update_mix();
         }
@@ -189,61 +235,108 @@ struct Clip {
     rate: u32,
 }
 
-impl Clip {
-    fn bank(dir: &Path) -> [Self; CUES.len()] {
-        let source = |name: &str| decode(&dir.join(name), 1);
-        let mut latch = source("sfx_cart_insert.mp3");
-        let power = source("sfx_theater_bloom.mp3");
+// Each shared cue has just one PCM buffer, both here and in the device.
+enum Voices<T> {
+    Shared(T),
+    PerShell([T; SHELLS.len()]),
+}
 
-        // The recording peaks at 26 and 419 ms. Bring the softer return of
-        // the spring just behind the impact, keeping the original attack.
-        // Triggered at 57% of 640 ms, these land at 391 and 404 ms.
-        let offset = (RATE * 380 / 1000) as usize;
-        if let Some((first, second)) = latch.split_at_mut_checked(offset) {
-            for (sample, rebound) in first.iter_mut().zip(second) {
-                *sample += 0.48 * *rebound;
-            }
+impl<T> Voices<T> {
+    fn get(&self, shell: Shell) -> &T {
+        match self {
+            Self::Shared(one) => one,
+            Self::PerShell(all) => &all[shell as usize],
         }
+    }
+
+    fn all(&self) -> &[T] {
+        match self {
+            Self::Shared(one) => std::slice::from_ref(one),
+            Self::PerShell(all) => all,
+        }
+    }
+}
+
+struct Bank<T> {
+    effects: [Voices<T>; CUES.len()],
+    phrases: [T; SHELLS.len()],
+}
+
+impl Bank<Clip> {
+    fn load(dir: &Path) -> Self {
+        use Voices::{PerShell, Shared};
+        let source = |name: &str| decode(&dir.join(name), 1);
+        let latch = source("sfx_cart_insert.mp3");
+        let power = source("sfx_theater_bloom.mp3");
+        let chime = source("sfx_hall_chime.mp3");
 
         // Tune the sustained tones to the D-major score. The power chord
         // starts at 66%, with enough room for its tail before handoff.
         let power_pitch = 1174.66 / 1400.0;
-        CUES.map(|cue| match cue {
-            Cue::Tick => Self::shape(
+        let effects = CUES.map(|cue| match cue {
+            Cue::Tick => Shared(Clip::shape(
                 &source("sfx_shelf_tick.mp3"),
                 880.0 / 905.0,
-                0.068,
-                0.40,
-                55.0,
-            ),
-            Cue::Hall => Self::shape(
-                &source("sfx_hall_chime.mp3"),
-                440.0 / 415.0,
-                1.20,
-                0.21,
-                3.1,
-            ),
-            Cue::Snap => Self::shape(&latch, 1.0, 0.068, 0.39, 0.0),
-            Cue::Bloom => Self::shape(&power, power_pitch, 0.165, 0.235, 21.0),
-            Cue::Back => Self::shape(&source("sfx_tray_back.mp3"), 1.0, 0.14, 0.29, 0.0),
-            Cue::Detent => Self::synth(0.064, detent),
-            Cue::Favorite => Self::synth(0.38, favorite),
+                0.063,
+                0.30,
+                60.0,
+            )),
+            Cue::Hall => PerShell(SHELLS.map(|shell| score::hall(shell, &chime))),
+            Cue::Snap => PerShell(SHELLS.map(|shell| foley::snap(shell, &latch))),
+            Cue::Bloom => PerShell(SHELLS.map(|shell| score::bloom(shell, &power, power_pitch))),
+            Cue::Back => Shared(Clip::shape(
+                &source("sfx_tray_back.mp3"),
+                1.0,
+                0.14,
+                0.29,
+                0.0,
+            )),
+            Cue::Detent => Shared(Clip::synth(0.064, detent)),
+            Cue::Favorite => Shared(Clip::synth(0.38, favorite)),
+            Cue::Unbox => Shared(foley::unbox()),
+            Cue::Lift => PerShell(SHELLS.map(foley::lift)),
+            Cue::Page => Shared(foley::page()),
             Cue::QuickLatch => {
                 // In the 180 ms transition, both cues can share a video frame.
                 // Mix them at the same sample rate so the click always leads.
                 let attack = latch.get((RATE / 50) as usize..).unwrap_or_default();
+                let mut folded = attack
+                    .iter()
+                    .take((RATE / 20) as usize)
+                    .copied()
+                    .collect::<Vec<_>>();
+                let spring = attack.iter().skip((RATE * 380 / 1000) as usize);
+                for (sample, rebound) in folded.iter_mut().zip(spring) {
+                    *sample += 0.48 * *rebound;
+                }
                 // At 22 fps only four complete 10 ms mixer blocks may fit.
-                let mut click = Self::shape(attack, power_pitch, 0.039, 0.34, 0.0);
-                let chime = Self::shape(&power, power_pitch, 0.024, 0.215, 52.0);
+                let mut click = Clip::shape(&folded, power_pitch, 0.039, 0.34, 0.0);
+                let chime = Clip::shape(&power, power_pitch, 0.024, 0.215, 52.0);
                 let delay = (click.rate * 15 / 1000) as usize;
                 for (sample, note) in click.samples.iter_mut().skip(delay).zip(chime.samples) {
                     *sample += note;
                 }
-                click
+                Shared(click)
             }
-        })
+        });
+        Self {
+            effects,
+            phrases: SHELLS.map(score::phrase),
+        }
     }
 
+    fn upload(&self) -> Bank<Option<rl::Sound>> {
+        Bank {
+            effects: self.effects.each_ref().map(|voices| match voices {
+                Voices::Shared(clip) => Voices::Shared(clip.sound()),
+                Voices::PerShell(all) => Voices::PerShell(all.each_ref().map(Clip::sound)),
+            }),
+            phrases: self.phrases.each_ref().map(Clip::sound),
+        }
+    }
+}
+
+impl Clip {
     fn shape(source: &[f32], pitch: f32, length: f32, gain: f32, decay: f32) -> Self {
         let rate = (RATE as f32 * pitch).round() as u32;
         let count = (length * rate as f32) as usize;
@@ -258,7 +351,7 @@ impl Clip {
         Self { samples, rate }
     }
 
-    fn synth(length: f32, tone: fn(f32) -> f32) -> Self {
+    fn synth(length: f32, mut tone: impl FnMut(f32) -> f32) -> Self {
         let samples = (0..(length * RATE as f32) as usize)
             .map(|i| tone(i as f32 / RATE as f32))
             .collect();
@@ -358,7 +451,8 @@ struct Device<'a> {
     // LoadMusicStreamFromMemory borrows this data until UnloadMusicStream.
     _bytes: &'a [u8],
     music: Option<rl::Music>,
-    sounds: [Option<rl::Sound>; CUES.len()],
+    sounds: Bank<Option<rl::Sound>>,
+    phrase: Option<(usize, rl::Sound)>,
     owned: bool,
     gain: f32,
     target: f32,
@@ -367,7 +461,7 @@ struct Device<'a> {
 }
 
 impl<'a> Device<'a> {
-    fn open(bytes: &'a [u8], clips: &[Clip; CUES.len()]) -> Option<Self> {
+    fn open(bytes: &'a [u8], clips: &Bank<Clip>) -> Option<Self> {
         // Opening ALSA can take several frames. Only the audio worker does this.
         let owned = unsafe { !rl::IsAudioDeviceReady() };
         if owned {
@@ -393,13 +487,14 @@ impl<'a> Device<'a> {
                 }
             }
         };
-        let sounds = clips.each_ref().map(Clip::sound);
+        let sounds = clips.upload();
         let now = Instant::now();
         Some(Self {
             _bytes: bytes,
             owned,
             music,
             sounds,
+            phrase: None,
             gain: 0.0,
             target: 0.0,
             updated: now,
@@ -407,8 +502,8 @@ impl<'a> Device<'a> {
         })
     }
 
-    fn play(&mut self, cue: Cue) {
-        if let Some(sound) = self.sounds[cue as usize] {
+    fn play(&mut self, cue: Cue, shell: Shell) {
+        if let Some(sound) = *self.sounds.effects[cue as usize].get(shell) {
             unsafe { rl::PlaySound(sound) };
             let duration =
                 Duration::from_secs_f64(sound.frameCount as f64 / sound.stream.sampleRate as f64);
@@ -417,17 +512,44 @@ impl<'a> Device<'a> {
     }
 
     fn stop_effects(&mut self) {
-        for &sound in self.sounds.iter().flatten() {
+        for &sound in self.sounds.effects.iter().flat_map(Voices::all).flatten() {
             unsafe { rl::StopSound(sound) };
         }
         self.quiet_at = Instant::now();
     }
 
-    fn tick(&mut self, music: f32) -> Duration {
+    // Phrases follow the music bus, independent of UI effects. A selection
+    // change only affects the next note, even while a button is held down.
+    fn score_phrase(&mut self, stream: rl::Music, shell: Shell, gain: f32) {
+        if gain == 0.0 {
+            if let Some((_, sound)) = self.phrase.take() {
+                unsafe { rl::StopSound(sound) };
+            }
+            return;
+        }
+        let seconds = unsafe { rl::GetMusicTimePlayed(stream) };
+        if self.target > 0.0
+            && let Some((index, pitch)) = score::due(seconds, self.phrase.map(|(i, _)| i))
+            && let Some(sound) = self.sounds.phrases[shell as usize]
+        {
+            unsafe {
+                rl::SetSoundPitch(sound, pitch);
+                rl::SetSoundVolume(sound, gain);
+                rl::PlaySound(sound);
+            }
+            self.phrase = Some((index, sound));
+        } else if self.gain != gain
+            && let Some((_, sound)) = self.phrase
+        {
+            unsafe { rl::SetSoundVolume(sound, gain) };
+        }
+    }
+
+    fn tick(&mut self, mix: Mix) -> Duration {
         let now = Instant::now();
         // A new target starts its ramp now. Never count a preceding idle
         // interval as elapsed fade time or the first sample will jump.
-        let target = MUSIC_GAIN * music;
+        let target = MUSIC_GAIN * mix.music;
         let elapsed = if target == self.target {
             now.duration_since(self.updated)
         } else {
@@ -452,6 +574,7 @@ impl<'a> Device<'a> {
                     rl::StopMusicStream(stream);
                 }
             }
+            self.score_phrase(stream, mix.shell, next);
             self.gain = next;
             self.quiet_at = self.quiet_at.max(now);
             return Duration::from_millis(if next == target { 40 } else { 8 });
@@ -466,7 +589,14 @@ impl Drop for Device<'_> {
             if let Some(stream) = self.music {
                 rl::UnloadMusicStream(stream);
             }
-            for &sound in self.sounds.iter().flatten() {
+            for &sound in self
+                .sounds
+                .effects
+                .iter()
+                .flat_map(Voices::all)
+                .chain(&self.sounds.phrases)
+                .flatten()
+            {
                 rl::UnloadSound(sound);
             }
             if self.owned {
@@ -477,13 +607,13 @@ impl Drop for Device<'_> {
 }
 
 fn run(dir: &Path, rx: Receiver<Command>) {
-    let clips = Clip::bank(dir);
+    let clips = Bank::load(dir);
     let score = std::fs::read(dir.join("bgm_museum_loop.mp3")).unwrap_or_default();
     let mut device: Option<Device<'_>> = None;
     let mut mix = Mix::INITIAL;
     let mut retry = Instant::now();
     let mut wait = None;
-    let mut play = [false; CUES.len()];
+    let mut play = [None; CUES.len()];
     loop {
         let first = match wait {
             None => match rx.recv() {
@@ -501,41 +631,41 @@ fn run(dir: &Path, rx: Receiver<Command>) {
                 Command::Quit => return,
                 Command::Mix(new) => {
                     if !new.effects && mix.effects {
-                        play.fill(false);
+                        play.fill(None);
                         if let Some(output) = &mut device {
                             output.stop_effects();
                         }
                     }
                     mix = new;
                 }
-                Command::Play(cue) => play[cue as usize] = mix.effects,
+                Command::Play(cue) => play[cue as usize] = mix.effects.then_some(mix.shell),
             }
         }
         let wants_music = mix.music > 0.0 && !score.is_empty();
         if let Some(output) = &mut device {
             for cue in CUES {
-                if std::mem::take(&mut play[cue as usize]) {
-                    output.play(cue);
+                if let Some(shell) = play[cue as usize].take() {
+                    output.play(cue, shell);
                 }
             }
-            let delay = output.tick(mix.music);
+            let delay = output.tick(mix);
             if delay.is_zero() {
                 device = None;
                 wait = None;
             } else {
                 wait = Some(delay);
             }
-        } else if (wants_music || play.contains(&true)) && Instant::now() >= retry {
+        } else if (wants_music || play.iter().any(Option::is_some)) && Instant::now() >= retry {
             device = Device::open(&score, &clips);
             if device.is_none() {
                 retry = Instant::now() + Duration::from_secs(2);
-                play.fill(false);
+                play.fill(None);
             }
             // Pick up changes (especially Quit and other-audio) that arrived
             // while the device was opening before starting any playback.
             wait = Some(Duration::ZERO);
         } else {
-            play.fill(false);
+            play.fill(None);
             wait = wants_music.then(|| retry.saturating_duration_since(Instant::now()));
         }
     }
@@ -557,6 +687,68 @@ mod tests {
         let restored = audio.requested.get().foreground(false);
         assert_eq!(restored.music, 0.2);
         assert!(!restored.effects);
+    }
+
+    #[test]
+    fn platform_changes_are_silent_and_only_sent_once() {
+        let mut audio = Audio::new(Path::new(""), true);
+        let (tx, rx) = mpsc::channel();
+        audio.worker = Some((tx, thread::spawn(|| {})));
+        audio.mix(0.4, false);
+        audio.other_audio.set(true);
+        for (platform, nes, shell) in [
+            (Platform::Nes, true, Shell::Nes),
+            (Platform::Gb, true, Shell::Gb),
+            (Platform::Gbc, false, Shell::Gbc),
+            (Platform::Gba, true, Shell::Gba),
+            (Platform::Nes, false, Shell::Fc),
+        ] {
+            for _ in 0..60 {
+                audio.platform(platform, nes);
+                audio.mix(0.4, false);
+                audio.play(Cue::Lift);
+            }
+            assert_eq!(audio.requested.get().shell, shell);
+        }
+        let updates = rx
+            .try_iter()
+            .map(|cmd| {
+                let Command::Mix(mix) = cmd else {
+                    panic!("unexpected playback")
+                };
+                assert!(!mix.effects);
+                (mix.shell, mix.music)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            updates,
+            [
+                (Shell::Fc, 0.4),
+                (Shell::Nes, 0.),
+                (Shell::Gb, 0.),
+                (Shell::Gbc, 0.),
+                (Shell::Gba, 0.),
+                (Shell::Fc, 0.)
+            ]
+        );
+    }
+
+    #[test]
+    fn score_follows_the_stream_once_per_change_through_wrap() {
+        for step_ms in [8, 40] {
+            let mut last = None;
+            let mut count = 0;
+            for tick in (0..96_000).step_by(step_ms) {
+                let seconds = (tick % 48_000) as f32 * 0.001;
+                if let Some((index, pitch)) = score::due(seconds, last) {
+                    assert_eq!(index, count % score::CHANGES.len());
+                    assert!((0.74..1.34).contains(&pitch));
+                    last = Some(index);
+                    count += 1;
+                }
+            }
+            assert_eq!(count, score::CHANGES.len() * 2);
+        }
     }
 
     #[test]
@@ -589,7 +781,8 @@ mod tests {
 
     #[test]
     fn latch_lands_with_the_cartridge_and_chime_clears_handoff() {
-        let clips = Clip::bank(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/audio"));
+        let bank = Bank::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/audio"));
+        let clips = bank.effects.each_ref().map(|voices| voices.get(Shell::Fc));
         let peak_ms = |clip: &Clip| {
             let (frame, _) = clip
                 .samples
@@ -600,12 +793,20 @@ mod tests {
             frame as f32 * 1000.0 / clip.rate as f32
         };
         let length_ms = |clip: &Clip| clip.samples.len() as f32 * 1000.0 / clip.rate as f32;
-        let snap = &clips[Cue::Snap as usize];
-        let power = &clips[Cue::Bloom as usize];
-        let quick = &clips[Cue::QuickLatch as usize];
-        assert!(peak_ms(&clips[Cue::Tick as usize]) < 6.0);
+        let snap = clips[Cue::Snap as usize];
+        let quick = clips[Cue::QuickLatch as usize];
+        assert!(peak_ms(clips[Cue::Tick as usize]) < 6.0);
+        assert!(length_ms(clips[Cue::Unbox as usize]) < 302.0);
+        assert!((30.0..60.0).contains(&peak_ms(clips[Cue::Unbox as usize])));
+        // A closed box has 302 ms before the same lift as an open box.
         // The cartridge seats at 61% of either transition.
-        assert!((640.0 * 0.57 + peak_ms(snap) - 640.0 * 0.61).abs() < 3.0);
+        for shell in SHELLS {
+            let lift = bank.effects[Cue::Lift as usize].get(shell);
+            assert!(length_ms(lift) < 258.0);
+            assert!((90.0..175.0).contains(&peak_ms(lift)));
+            let latch = bank.effects[Cue::Snap as usize].get(shell);
+            assert!((640.0 * 0.57 + peak_ms(latch) - 640.0 * 0.61).abs() < 3.0);
+        }
         assert!((180.0 * 0.57 + peak_ms(quick) - 180.0 * 0.61).abs() < 3.0);
         // Both the spring rebound and the short power chord must be audible.
         let peak_between = |clip: &Clip, start: u32, end: u32| {
@@ -625,9 +826,37 @@ mod tests {
                 let ms = (frames.ceil() - (trigger * frames).ceil()) * 1000.0 / fps;
                 (ms / 10.0).floor() * 10.0
             };
-            assert!(length_ms(power) < window(640.0, 0.66));
+            for power in bank.effects[Cue::Bloom as usize].all() {
+                assert!(length_ms(power) < window(640.0, 0.66));
+            }
             assert!(length_ms(quick) < window(180.0, 0.57));
         }
+    }
+
+    #[test]
+    fn shell_variations_survive_level_matching() {
+        let bank = Bank::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/audio"));
+        // Compare waveforms at the same playback rate, ignoring gain and polarity.
+        let check = |clips: &[Clip]| {
+            assert_eq!(clips.len(), SHELLS.len());
+            let waves = clips.iter().map(export::render).collect::<Vec<_>>();
+            let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+            for (i, a) in waves.iter().enumerate() {
+                for (j, b) in waves[..i].iter().enumerate() {
+                    let similarity = dot(a, b).abs() / (dot(a, a) * dot(b, b)).sqrt();
+                    assert!(
+                        similarity < 0.92,
+                        "{:?} and {:?}: {similarity}",
+                        SHELLS[i],
+                        SHELLS[j]
+                    );
+                }
+            }
+        };
+        for cue in [Cue::Snap, Cue::Lift, Cue::Hall, Cue::Bloom] {
+            check(bank.effects[cue as usize].all());
+        }
+        check(&bank.phrases);
     }
 
     #[test]
@@ -639,15 +868,33 @@ mod tests {
         for channel in 0..2 {
             assert!((score[channel] - score[score.len() - 2 + channel]).abs() < 0.02);
         }
-        let bed = peak(&score) * MUSIC_GAIN;
-        for (cue, clip) in CUES.into_iter().zip(Clip::bank(&dir)) {
-            let loudest = peak(&clip.samples);
-            assert!(
-                loudest > 0.03 && loudest + bed < 1.0,
-                "{cue:?} peak {loudest}"
-            );
-            assert!(clip.samples[0].abs() < 0.001);
-            assert!(clip.samples.last().unwrap().abs() < 0.001);
+        let bank = Bank::load(&dir);
+        let mut stem = 0.0_f32;
+        for phrase in &bank.phrases {
+            let level = peak(&phrase.samples);
+            assert!((0.035..0.08).contains(&level));
+            assert_eq!(phrase.samples[0], 0.0);
+            assert_eq!(*phrase.samples.last().unwrap(), 0.0);
+            stem = stem.max(level);
+        }
+        let bed = (peak(&score) + stem) * MUSIC_GAIN;
+        for (cue, voices) in CUES.into_iter().zip(&bank.effects) {
+            for clip in voices.all() {
+                let loudest = peak(&clip.samples);
+                assert!(clip.samples.iter().all(|sample| sample.is_finite()));
+                match cue {
+                    Cue::Tick | Cue::Page => assert!(loudest < 0.09),
+                    Cue::Hall => assert!((0.095..0.18).contains(&loudest)),
+                    Cue::Lift | Cue::Unbox => assert!(loudest < 0.28),
+                    _ => {}
+                }
+                assert!(
+                    loudest > 0.03 && loudest + bed < 1.0,
+                    "{cue:?} peak {loudest}"
+                );
+                assert!(clip.samples[0].abs() < 0.001);
+                assert!(clip.samples.last().unwrap().abs() < 0.001);
+            }
         }
     }
 }

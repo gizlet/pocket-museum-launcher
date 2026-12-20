@@ -1,8 +1,16 @@
+mod collection;
+#[cfg(test)]
+#[path = "state/tests.rs"]
+mod collection_tests;
 use crate::{
     audio::Cue,
     catalog::{Availability, Game, Launch, Platform},
     controls::Press,
+    host::{DeviceStatus, Page},
+    index::Index,
+    journal::Journal,
 };
+pub use collection::{Filter, KEYS, Order, Search, Tab};
 use gizlet_device_input::Button;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path};
@@ -25,6 +33,9 @@ pub enum Theme {
 #[serde(default)]
 pub struct Prefs {
     pub fav: BTreeSet<String>,
+    pub journal: Journal,
+    pub order: Order,
+    pub filter: Filter,
     pub selected: String,
     pub hall: usize,
     pub view: View,
@@ -40,6 +51,9 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             fav: BTreeSet::new(),
+            journal: Journal::default(),
+            order: Order::Shelf,
+            filter: Filter::All,
             selected: String::new(),
             hall: 0,
             view: View::Stage,
@@ -72,7 +86,6 @@ impl Prefs {
 }
 const FAVORITES: usize = 5;
 pub const HALLS: [&str; 6] = ["All", "GBA", "GB", "GBC", "FC / NES", "Favorites"];
-pub const OPTIONS: usize = 9;
 pub fn list_rows(w: i32, h: i32) -> usize {
     if w * 10 < h * 12 { 7 } else { 5 }
 }
@@ -98,6 +111,7 @@ pub enum Intent {
     #[default]
     Stay,
     Check,
+    Open(Page),
     Launch(Launch),
     Leave,
     Tour,
@@ -131,6 +145,19 @@ pub struct Museum {
     pub source: Source,
     pub inspect: bool,
     pub menu: Option<usize>,
+    pub tab: Tab,
+    pub index: Index,
+    pub query: String,
+    pub search: Option<Search>,
+    pub detail: bool,
+    pub case_open: f32,
+    pub case_goal: bool,
+    pub fast: f32,
+    pub wall_rows: usize,
+    pub can_open: bool,
+    pub device: DeviceStatus,
+    pub clock: String,
+    pub arrival: f32,
     pub zh: bool,
     pub slide: f32,
     pub yaw: f32,
@@ -159,13 +186,21 @@ impl Museum {
         zh: bool,
         returned: Option<&str>,
     ) -> Self {
-        // Precompute available halls once per catalog, not on every frame.
-        let mut available = [true, false, false, false, false, true];
-        for g in &games {
-            available[hall_index(g.platform)] = true;
-        }
         let mut m = Self {
+            index: Index::new(&games),
             games,
+            tab: Tab::Library,
+            query: String::new(),
+            search: None,
+            detail: false,
+            case_open: 0.,
+            case_goal: false,
+            fast: 0.,
+            wall_rows: 2,
+            can_open: false,
+            device: DeviceStatus::default(),
+            clock: String::new(),
+            arrival: 0.,
             prefs,
             source,
             zh,
@@ -187,18 +222,27 @@ impl Museum {
             screening: false,
             parallax: true,
             preview_offset: 0.,
-            available,
+            available: [false; 6],
             dirty: false,
             flash: 0.,
             speed: [0.; 2],
         };
         let id = returned.unwrap_or(&m.prefs.selected).to_owned();
         m.rebuild();
-        if m.items.is_empty()
-            || m.games.iter().any(|g| g.id == id) && !m.items.iter().any(|&i| m.games[i].id == id)
-        {
+        let returning = returned.is_some() && m.games.iter().any(|g| g.id == id);
+        if returning && !m.items.iter().any(|&i| m.games[i].id == id) {
+            m.prefs.filter = Filter::All;
             m.prefs.hall = 0;
-            m.rebuild()
+            m.rebuild();
+        } else if m.items.is_empty() && m.prefs.hall != 0 {
+            m.prefs.hall = 0;
+            m.rebuild();
+        }
+        if returning {
+            if !m.prefs.still {
+                m.arrival = 1.;
+            }
+            m.prefs.selected = id.clone();
         }
         m.cursor = m
             .items
@@ -237,15 +281,6 @@ impl Museum {
             _ => self.prefs.fav.contains(&g.id),
         }
     }
-    fn rebuild(&mut self) {
-        self.items.clear();
-        for (i, g) in self.games.iter().enumerate() {
-            if self.matches(self.prefs.hall, g) {
-                self.items.push(i)
-            }
-        }
-        self.cursor = self.cursor.min(self.items.len().saturating_sub(1));
-    }
     fn remember(&mut self) {
         self.prefs.selected = self.selected().map(|g| g.id.clone()).unwrap_or_default();
         self.dirty = true
@@ -271,6 +306,8 @@ impl Museum {
     }
     fn reset_orbit(&mut self) {
         self.speed = [0.; 2];
+        self.case_goal = false;
+        self.case_open = 0.;
         self.idle = 0.;
         self.pitch = 0.;
         self.yaw = 0.;
@@ -283,7 +320,17 @@ impl Museum {
         let Some(&index) = self.items.get(self.cursor) else {
             return;
         };
-        self.games[index].availability = status;
+        if self.games[index].availability != status {
+            self.games[index].availability = status;
+            if (self.prefs.filter == Filter::Ready && status != Availability::Ready)
+                || (self.prefs.filter == Filter::Incomplete && status == Availability::Ready)
+            {
+                self.prefs.filter = Filter::All;
+            }
+            self.rebuild();
+            self.cursor = self.items.iter().position(|&i| i == index).unwrap_or(0);
+            self.remember();
+        }
         let message = match status {
             Availability::Ready => self.tr("ROM 已就绪", "ROM ready"),
             Availability::MissingRom => self.tr(
@@ -360,8 +407,17 @@ impl Museum {
     }
     fn insert(&mut self) -> Outcome {
         self.remember();
-        self.launch = Some(0.);
         self.slide = 0.;
+        if self.prefs.boxed && !self.prefs.still {
+            let open = self.case_open >= 0.98;
+            self.launch = Some(if open { -0.46 } else { -1. });
+            return Outcome {
+                sound: Some(if open { Cue::Lift } else { Cue::Unbox }),
+                pulse: 13,
+                ..Outcome::default()
+            };
+        }
+        self.launch = Some(0.);
         Outcome::cue(Cue::Tick)
     }
     pub fn input(&mut self, press: Press, dt: f32, columns: usize) -> Outcome {
@@ -408,7 +464,16 @@ impl Museum {
             self.preview_offset += (x - self.preview_offset) * (1. - (-dt * 12.).exp());
             return Outcome::default();
         }
-        if self.inspect && self.menu.is_none() {
+        if press.page != 0 && self.can_page() {
+            self.message = None;
+            return self.flip_page(press.page, columns);
+        }
+        if self.inspect
+            && self.menu.is_none()
+            && !self.detail
+            && self.case_open == 0.
+            && !self.case_goal
+        {
             let input = [press.orbit.0, press.orbit.1];
             let before = (self.yaw * 4.).round();
             for (i, v) in input.into_iter().enumerate() {
@@ -430,43 +495,81 @@ impl Museum {
         } else {
             1
         };
+        if self.search.is_some() {
+            return self.search_input(button);
+        }
         if let Some(row) = self.menu {
+            return self.menu_input(row, button, dir);
+        }
+        if self.detail {
             match button {
-                B | Start => {
-                    self.menu = None;
+                B | L2 | X => {
+                    self.detail = false;
                     return Outcome::cue(Cue::Back);
                 }
-                Up | Down => {
-                    self.menu = Some(cycle(
-                        row,
-                        dir,
-                        OPTIONS - usize::from(self.source == Source::Tour),
-                    ))
+                Left | Right | L1 | R1 if !self.items.is_empty() => {
+                    self.cursor = cycle(self.cursor, dir, self.items.len());
+                    self.remember();
+                    self.reset_orbit();
+                    return Outcome::cue(Cue::Page);
                 }
-                A => return self.option(row, 1),
-                Left | Right if row < 7 => return self.option(row, dir),
+                A | Select => {}
                 _ => return Outcome::default(),
             }
-            return Outcome::cue(Cue::Tick);
         }
         match button {
-            Start => self.menu = Some(0),
+            Start => {
+                self.menu = Some(0);
+                self.tab = Tab::Library;
+            }
+            B if self.case_goal => {
+                self.case_goal = false;
+                return Outcome::cue(Cue::Snap);
+            }
             B if self.inspect => {
                 self.inspect = false;
                 self.reset_orbit();
                 return Outcome::cue(Cue::Back);
             }
-            B if self.prefs.hall != 0 => {
-                self.prefs.hall = 0;
-                let current = self.items.get(self.cursor).copied().unwrap_or_default();
-                self.rebuild();
-                self.cursor = current.min(self.items.len().saturating_sub(1));
-                self.remember();
+            B if self.prefs.hall != 0 || self.narrowed() => {
+                let current = self.items.get(self.cursor).copied();
+                if self.prefs.hall != 0 {
+                    self.prefs.hall = 0;
+                } else {
+                    self.query.clear();
+                    self.prefs.filter = Filter::All;
+                }
+                self.refocus(current);
                 return Outcome::cue(Cue::Back);
             }
             B => return Outcome::command(Intent::Leave),
+            L2 if self.inspect && !self.items.is_empty() => {
+                self.detail = true;
+                self.idle = 0.;
+                return Outcome::cue(Cue::Page);
+            }
+            R2 if self.inspect && !self.items.is_empty() => {
+                self.prefs.boxed = true;
+                self.dirty = true;
+                self.case_goal = !self.case_goal;
+                self.yaw = 0.;
+                self.pitch = 0.;
+                self.remaining_turn = 0.;
+                self.speed = [0.; 2];
+                self.flip = 0.;
+                return Outcome {
+                    sound: Some(if self.case_goal {
+                        Cue::Unbox
+                    } else {
+                        Cue::Snap
+                    }),
+                    pulse: 14,
+                    ..Outcome::default()
+                };
+            }
             L2 => return self.option(1, 1),
             R2 => return self.option(0, 1),
+            L1 | R1 if self.case_goal || self.case_open > 0. => return Outcome::default(),
             L1 | R1 if self.inspect => {
                 self.remaining_turn += std::f32::consts::PI * dir as f32;
                 self.pitch = 0.;
@@ -479,7 +582,10 @@ impl Museum {
             }
             X | A if self.games.is_empty() => return Outcome::command(Intent::Tour),
             A if self.items.is_empty() => {
-                self.hall(1);
+                self.prefs.hall = 0;
+                self.query.clear();
+                self.prefs.filter = Filter::All;
+                self.refocus(None);
                 return Outcome::cue(Cue::Back);
             }
             _ if self.items.is_empty() => return Outcome::default(),
@@ -495,6 +601,8 @@ impl Museum {
                     self.reset_orbit();
                 }
                 self.idle = 0.;
+                self.case_goal = false;
+                self.case_open = 0.;
                 self.prefs.boxed = !self.prefs.boxed;
                 self.flip = 1.;
                 self.dirty = true;
@@ -507,11 +615,13 @@ impl Museum {
             Select => {
                 let id = self.selected().unwrap().id.clone();
                 let added = self.prefs.fav.insert(id.clone());
+                self.prefs.journal.star(&id, added);
                 if !added {
                     self.prefs.fav.remove(&id);
                     if self.prefs.hall == FAVORITES {
                         self.rebuild();
                         if self.items.is_empty() {
+                            self.detail = false;
                             self.inspect = false
                         }
                         self.reset_orbit()
@@ -524,6 +634,16 @@ impl Museum {
                     pulse: 23,
                     ..Outcome::default()
                 };
+            }
+            A if self.can_open
+                && self.selected().is_some_and(|g| {
+                    matches!(
+                        g.availability,
+                        Availability::MissingRom | Availability::MissingData
+                    )
+                }) =>
+            {
+                return self.system_page(Page::Details);
             }
             A if self.source == Source::Library
                 && self
@@ -563,6 +683,9 @@ impl Museum {
                     }
                     _ => cycle(self.cursor, dir, len),
                 };
+                if self.idle < 0.145 {
+                    self.fast = 0.16;
+                }
                 if self.prefs.view == View::Stage {
                     self.slide = (self.slide + dir as f32).clamp(-1.25, 1.25)
                 }
@@ -581,6 +704,17 @@ impl Museum {
             }
         }
         self.flash = (self.flash - dt * 2.8).max(0.);
+        self.fast = (self.fast - dt).max(0.);
+        self.arrival = if self.prefs.still {
+            0.
+        } else {
+            (self.arrival - dt * 2.65).max(0.)
+        };
+        if self.launch.is_none() {
+            let target = f32::from(self.case_goal);
+            let step = if self.prefs.still { 1. } else { dt / 0.36 };
+            self.case_open += (target - self.case_open).clamp(-step, step);
+        }
         if let Some((_, left)) = self.message.as_mut() {
             *left -= dt;
             if *left <= 0. {
@@ -608,6 +742,18 @@ impl Museum {
         self.flip *= factor;
         if let Some(progress) = self.launch.as_mut() {
             let before = *progress;
+            if before < 0. {
+                let next = before + dt / 0.56;
+                *progress = if next > 0. { next * 0.56 / 0.64 } else { next };
+                if before < -0.46 && next >= -0.46 {
+                    return Outcome {
+                        sound: Some(Cue::Lift),
+                        pulse: 12,
+                        ..Outcome::default()
+                    };
+                }
+                return Outcome::default();
+            }
             *progress += dt / if self.prefs.still { 0.18 } else { 0.64 };
             if *progress >= 1. {
                 self.launch = None;
@@ -822,7 +968,7 @@ mod tests {
         tap(&mut m, Right);
         tap(&mut m, Y);
         tap(&mut m, A);
-        for _ in 0..42 {
+        for _ in 0..78 {
             assert_eq!(m.tick(0.016).intent, Intent::Stay)
         }
         assert!(m.screening && m.parallax);

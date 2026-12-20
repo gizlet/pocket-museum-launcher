@@ -277,7 +277,11 @@ pub(super) fn draw(page: &mut Page, face: Face, frame: [f32; 5], id: &str) {
     let palette = PALETTES[seed.next() as usize % PALETTES.len()];
     let [sky, horizon, sun, far, _, dark] = palette;
     let [x, y, w, h, r] = frame;
-    let stretch = if matches!(face, Face::Back) { 1.28 } else { 1. };
+    let stretch = if matches!(face, Face::Back | Face::Manual) {
+        1.28
+    } else {
+        1.
+    };
     let visible = h * stretch;
     page.panel(face, frame, |_, v| ([0.; 2], mix(far, dark, v)));
     // The rear illustration can use the area reserved for the title in front.

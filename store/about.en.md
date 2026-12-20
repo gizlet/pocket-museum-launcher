@@ -1,15 +1,17 @@
 # Pocket Museum
 
-Browse with the D-pad, pick up a cartridge with X and switch to its box with Y. Press A to insert it and play in dynamic HD-2D with your existing saves.
+Pick up a cartridge with **X**, turn it with the D-pad and open its case with **R2**. The manual sits on the left and the cartridge on the right. Press **A** to lift it out, snap it into the slot and play in dynamic HD-2D with your existing saves. Press **Y** to switch to the bare cartridge for a quicker start.
 
-- L1 / R1 change halls or flip a cartridge. SELECT saves a favorite.
-- L2 changes the layout. R2 changes the lighting.
-- START opens sound, motion, rumble and the offline tour. In the tour, press A for a screening, A again to compare 2D and HD-2D, and B to return.
+## Find a favorite
 
-Install NES / Famicom, GB, GBC or GBA games that use RAG. Missing covers use a screenshot, icon or a landscape drawn for that cartridge.
+- Tap L or R to change halls. Hold to turn pages. L2 cycles layouts, R2 changes the lighting and SELECT toggles a favorite.
+- Press START and choose Find a game. Search by name, number, pinyin or initials. Pick with L or R and view with START. Filter for playable games or sort by recent play, time, title or series.
+- Press L2 during inspection to open your journal. As Home, the museum logs completed sessions on return. The journal stays in your local profile.
 
-A game that needs a ROM stays on the shelf. Link your ROM in the game's system details or reconnect offline storage, then press A to check again. On older systems, press A on Link ROM and press X only if you have already linked the file.
+## First visit
 
-Grant Read apps and Launch apps if prompted. As Home, Pocket Museum returns to the same cartridge after play. With RAG 0.1.6 or newer, normal system launches open in sharp pixels.
+Install NES / Famicom, GB, GBC or GBA games that use RAG. Grant Read apps and Launch apps. Optional status access shows battery, time and connectivity. Allow system pages to open a missing game's details and link its ROM. If storage is offline, reconnect it and press A to check again.
 
-No ROMs are bundled. The tour uses original illustrations and pixel art. The music and foley were made with generative tools. Credits are included in the package.
+Gizlet OS 0.28.1 or newer is recommended. On older systems press A on Link ROM and confirm with X only if the file is already linked.
+
+The offline tour features eight fictional exhibits, sample journals and an original pixel scene. Press A during a screening to compare 2D and HD-2D. No ROMs are bundled. Generative tools assisted with original art, music and foley. Credits are included in the package.

@@ -1,7 +1,23 @@
 //! Artwork coordinates start at the top left. The object space is centred,
 //! Y up, with one unit equal to 600 artwork pixels and +Z towards the viewer.
 
+mod interior;
+
 use super::Shape;
+
+pub(super) const HINGE: f32 = 36.;
+// Keep stationary vertices strictly behind the pivot, including after rounding.
+const TRAY_RIM: f32 = HINGE - 0.001;
+pub(super) const PAPER: f32 = 39.;
+
+// The box has two half-size interior panels packed beside its outer wrap.
+pub(super) fn atlas(shape: Shape) -> [f32; 2] {
+    match shape {
+        Shape::Box | Shape::SquareBox => [1652., 864.],
+        Shape::Gbc => [1884., 768.],
+        _ => [1200. + shape.depth(), shape.height() + shape.depth()],
+    }
+}
 
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq))]
@@ -10,7 +26,7 @@ pub(super) struct Vertex {
     pub(super) pos: [f32; 3],
     normal: [f32; 3],
     pub(super) uv: [f32; 2],
-    // w selects plastic, acrylic, cover, ink or scenery. xyz depend on it.
+    // w selects plastic, acrylic, cover, ink, scenery or foil. xyz depend on it.
     material: [f32; 4],
 }
 
@@ -75,8 +91,9 @@ fn outline(shape: Shape, lip: bool) -> Vec<Point> {
     let mut path = Vec::new();
     // A negative radius traverses the concave corner of the GB lock recess.
     let mut corner = |x: f32, y: f32, radius: f32, degrees: f32| {
-        for i in 0..=5 {
-            let theta = (degrees + radius.signum() * i as f32 * 18.).to_radians();
+        let steps = if shape.boxed() { 3 } else { 5 };
+        for i in 0..=steps {
+            let theta = (degrees + radius.signum() * i as f32 * 90. / steps as f32).to_radians();
             let (ny, nx) = theta.sin_cos();
             path.push(Point {
                 x: x + nx * radius,
@@ -124,10 +141,7 @@ impl Body {
             } else {
                 8.
             },
-            atlas: [
-                1200. + d + if shape == Shape::Gbc { 600. } else { 0. },
-                h + d,
-            ],
+            atlas: atlas(shape),
         }
     }
 
@@ -145,10 +159,17 @@ impl Body {
 
     // Rounded profile from the flat front to the split seam and around to
     // the rear. Derive normals analytically so the highlight moves smoothly.
-    fn rim(&self, point: Point, angle: f32, side: f32, horizontal: bool) -> Vertex {
+    fn rim(
+        &self,
+        point: Point,
+        angle: f32,
+        side: f32,
+        horizontal: bool,
+        split: Option<f32>,
+    ) -> Vertex {
         let (out, face) = angle.to_radians().sin_cos();
         let [x, y] = point.offset((1. - out) * self.bevel);
-        let z = (self.half_depth - (1. - face) * self.bevel) * side;
+        let z = split.unwrap_or((self.half_depth - (1. - face) * self.bevel) * side);
         let d = self.shape.depth();
         let across = (0.5 - z / (2. * self.half_depth)) * (d - 4.) + 2.;
         let [u, v] = if horizontal && (!self.lip || point.ny < 0.) {
@@ -170,7 +191,7 @@ impl Body {
         )
     }
 
-    fn append(&self, vertices: &mut Vec<Vertex>) {
+    fn append(&self, vertices: &mut Vec<Vertex>, hinged: bool) {
         let points = outline(self.shape, self.lip);
         let centre = [300., if self.lip { 42. } else { self.h * 0.5 }];
         for (&a, &b) in points.iter().zip(points.iter().cycle().skip(1)) {
@@ -185,13 +206,18 @@ impl Body {
                 ]);
             }
             let horizontal = (a.x - b.x).abs() > (a.y - b.y).abs();
-            let ring = |angle, s| {
-                [
-                    self.rim(a, angle, s, horizontal),
-                    self.rim(b, angle, s, horizontal),
-                ]
+            let ring = |angle, s, split| [a, b].map(|p| self.rim(p, angle, s, horizontal, split));
+            let mut previous = ring(0., 1., None);
+            let mut join = |previous: [Vertex; 2], next: [Vertex; 2]| {
+                vertices.extend([
+                    previous[0],
+                    previous[1],
+                    next[0],
+                    next[0],
+                    previous[1],
+                    next[1],
+                ]);
             };
-            let mut previous = ring(0., 1.);
             for (angle, s) in [
                 (30., 1.),
                 (60., 1.),
@@ -201,15 +227,14 @@ impl Body {
                 (30., -1.),
                 (0., -1.),
             ] {
-                let next = ring(angle, s);
-                vertices.extend([
-                    previous[0],
-                    previous[1],
-                    next[0],
-                    next[0],
-                    previous[1],
-                    next[1],
-                ]);
+                if hinged && angle == 90. && s < 0. {
+                    // End one sidewall and start another, without a triangle
+                    // bridging the stationary base and the moving cover.
+                    join(previous, ring(90., 1., Some(HINGE)));
+                    previous = ring(90., -1., Some(TRAY_RIM));
+                }
+                let next = ring(angle, s, None);
+                join(previous, next);
                 previous = next;
             }
         }
@@ -218,10 +243,22 @@ impl Body {
 
 pub(super) fn shell(shape: Shape) -> Vec<Vertex> {
     let mut vertices = Vec::new();
-    Body::new(shape, false).append(&mut vertices);
+    Body::new(shape, false).append(&mut vertices, false);
     if shape == Shape::Gba {
-        Body::new(shape, true).append(&mut vertices);
+        Body::new(shape, true).append(&mut vertices, false);
     }
+    vertices
+}
+
+pub(super) fn case(card: Shape) -> Vec<Vertex> {
+    let shape = if card == Shape::Gba {
+        Shape::SquareBox
+    } else {
+        Shape::Box
+    };
+    let mut vertices = Vec::with_capacity(2400);
+    Body::new(shape, false).append(&mut vertices, true);
+    interior::append(&mut vertices, shape, card);
     vertices
 }
 
@@ -230,9 +267,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn each_triangle_belongs_to_just_one_half_of_the_case() {
+        for card in [Shape::Gb, Shape::Gba, Shape::Fc] {
+            let vertices = case(card);
+            let split = HINGE / 600.;
+            for [a, b, c] in vertices.as_chunks::<3>().0 {
+                let half = |v: &Vertex| v.pos[2] >= split;
+                assert_eq!(half(a), half(b));
+                assert_eq!(half(b), half(c));
+            }
+            // A clear bed for the cartridge, with a separate raised manual.
+            let bed = |v: &&Vertex| v.normal[2] == 1. && v.pos[2] == -34. / 600.;
+            let max = |axis: usize| {
+                vertices
+                    .iter()
+                    .filter(bed)
+                    .map(|v| v.pos[axis])
+                    .fold(0., f32::max)
+            };
+            assert!(max(0) >= 0.35 && max(1) >= 0.35 * card.height() / 600.);
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.normal[2] == -1. && v.pos[2] == PAPER / 600.)
+            );
+            assert!(
+                vertices
+                    .iter()
+                    .any(|v| v.pos[0] == -0.5 && v.pos[2] == split)
+            );
+        }
+    }
+
+    #[test]
     fn shells_have_consistent_winding_and_valid_uvs() {
-        for shape in super::super::SHAPES {
-            let v = shell(shape);
+        let shells = super::super::SHAPES.map(|shape| (shape, shell(shape)));
+        let cases = [Shape::Gb, Shape::Gba, Shape::Fc].map(|shape| (shape, case(shape)));
+        for (shape, v) in shells.into_iter().chain(cases) {
             assert!(v.len() <= 2400);
             assert!(
                 v.iter()

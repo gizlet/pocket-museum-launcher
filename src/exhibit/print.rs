@@ -3,7 +3,10 @@
 
 mod scenery;
 
-use super::{Shape, geometry::Vertex};
+use super::{
+    Shape,
+    geometry::{self, Vertex},
+};
 use crate::catalog::Game;
 use raylib_sys as rl;
 
@@ -16,6 +19,7 @@ enum Face {
     Back,
     Left,
     Right,
+    Manual,
 }
 
 struct Page {
@@ -30,6 +34,7 @@ impl Page {
         let (p, n) = match face {
             Face::Front => ([x, y, depth + 0.65], [0., 0., 1.]),
             Face::Back => ([600. - x, y, -depth - 0.65], [0., 0., -1.]),
+            Face::Manual => ([600. - x, y, geometry::PAPER - 0.65], [0., 0., -1.]),
             Face::Right => ([600.65, y, depth - x], [1., 0., 0.]),
             Face::Left => ([-0.65, y, x - depth], [-1., 0., 0.]),
         };
@@ -39,13 +44,16 @@ impl Page {
     // The GBA sleeve uses the same unrolled stock as the portrait sleeve
     // with a shorter fold. Work in physical proportions for both the artwork
     // and the miniature (the sun should be circular on either one).
-    fn aspect(&self, [_, _, w, h, _]: [f32; 5]) -> f32 {
-        let stretch = if self.shape.boxed() {
+    fn y_scale(&self) -> f32 {
+        if self.shape.boxed() {
             732. / self.shape.height()
         } else {
             1.
-        };
-        w / h * stretch
+        }
+    }
+
+    fn aspect(&self, [_, _, w, h, _]: [f32; 5]) -> f32 {
+        w / h * self.y_scale()
     }
 
     fn panel(
@@ -58,6 +66,14 @@ impl Page {
             let (uv, material) = paint((a - x) / w, (b - y) / h);
             self.vertex(face, a, b, uv, material)
         };
+        if r == 0. {
+            let a = vertex(x, y);
+            let b = vertex(x, y + h);
+            let c = vertex(x + w, y + h);
+            let d = vertex(x + w, y);
+            self.vertices.extend([a, b, c, a, c, d]);
+            return;
+        }
         let centre = vertex(x + w * 0.5, y + h * 0.5);
         let mut edge = Vec::with_capacity(20);
         for (cx, cy, start) in [
@@ -84,15 +100,7 @@ impl Page {
         } else {
             0.
         };
-        let sample = |u: f32, v: f32| {
-            // Never sample a wrapped edge of the caller's texture, even for
-            // a 1-pixel axis or a scan with contrasting edge colours.
-            let texel = |p: f32, size: i32| {
-                let pad = 0.5 / size as f32;
-                p.clamp(pad, 1. - pad)
-            };
-            [texel(u, art.0), texel(v, art.1)]
-        };
+        let sample = |u, v| sample_uv(art, u, v);
         let crop = ratio.min(ratio.recip());
         let matte = crop < 0.48;
         self.panel(face, frame, |u, v| {
@@ -121,6 +129,52 @@ impl Page {
         }
     }
 
+    // Cropped vignettes use the same live handle as the full illustration.
+    fn detail(&mut self, face: Face, frame: [f32; 5], art: (i32, i32), focus: [f32; 2], zoom: f32) {
+        let ratio = self.aspect(frame) * art.1 as f32 / art.0 as f32;
+        let w = ratio.min(1.) / zoom;
+        let h = ratio.recip().min(1.) / zoom;
+        self.panel(face, frame, |u, v| {
+            (
+                sample_uv(
+                    art,
+                    (1. - w) * focus[0] + w * u,
+                    (1. - h) * focus[1] + h * v,
+                ),
+                [1., v, 0., 2.],
+            )
+        });
+    }
+
+    // A tiny embossed die in the unused corner of every material sheet.
+    // A circular outline avoids a mask, alpha discard or an extra texture.
+    fn seal(&mut self, face: Face, x: f32, y: f32, radius: f32) {
+        let [w, h] = geometry::atlas(self.shape);
+        let sy = self.y_scale();
+        let stamp = |u: f32, v: f32| {
+            self.vertex(
+                face,
+                x + u * radius,
+                y + v * radius * sy,
+                [
+                    (1242. + u * 36.) / w,
+                    (h - self.shape.depth() + 42. + v * 36.) / h,
+                ],
+                [u * 0.42 + v * 0.18, 0., 0., 5.],
+            )
+        };
+        let centre = stamp(0., 0.);
+        let mut previous = stamp(1., 0.);
+        let mut disc = [centre; 60];
+        for (i, triangle) in disc.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let (v, u) = ((i + 1) as f32 * std::f32::consts::TAU / 20.).sin_cos();
+            let next = stamp(u, v);
+            *triangle = [centre, next, previous];
+            previous = next;
+        }
+        self.vertices.extend(disc);
+    }
+
     fn title(&mut self, [x, y, w, h, _]: [f32; 5], name: &str) {
         let (first, second) = title_lines(name, w / h > 1.5);
         let (baseline, step, size) = if second.is_some() {
@@ -141,6 +195,17 @@ impl Page {
                 false,
             );
             self.text(Face::Front, [cx, cy, width, height], text, CREAM, false);
+        }
+    }
+
+    fn inscription(&mut self, face: Face, title: &str, y: f32, width: f32, color: u32) {
+        let (first, second) = title_lines(title, false);
+        if let Some(second) = second {
+            for (dy, line) in [(-31., first), (31., second)] {
+                self.text(face, [300., y + dy, width, 51.], line, color, false);
+            }
+        } else {
+            self.text(face, [300., y, width, 82.], first, color, false);
         }
     }
 
@@ -191,16 +256,24 @@ impl Page {
         if glyphs.is_empty() {
             return;
         }
+        let sy = self.y_scale();
+        let (width, height) = if vertical {
+            (width / sy, height)
+        } else {
+            (width, height / sy)
+        };
         let scale = (height / (bottom - top).max(1.)).min(width / pen.max(1.));
-        let pad = font.glyphPadding.min(2) as f32;
+        // On a spine the padded quad must also stay below the split, even
+        // for titles consisting entirely of punctuation with tiny ink bounds.
+        let pad = (font.glyphPadding.min(2) as f32).min(8. / scale);
         for (x, y, rect) in glyphs {
             let quad = |u: f32, v: f32| {
                 let dx = (x + u - pen * 0.5) * scale;
                 let dy = (y + v - (top + bottom) * 0.5) * scale;
                 let (a, b) = if vertical {
-                    (cx - dy, cy + dx)
+                    (cx - dy, cy + dx * sy)
                 } else {
-                    (cx + dx, cy + dy)
+                    (cx + dx, cy + dy * sy)
                 };
                 self.vertex(
                     face,
@@ -220,6 +293,15 @@ impl Page {
             self.vertices.extend([a, b, c, a, c, d]);
         }
     }
+}
+
+// Clamp even the one-texel axis of a panoramic scan before interpolation.
+fn sample_uv(art: (i32, i32), u: f32, v: f32) -> [f32; 2] {
+    let texel = |p: f32, size: i32| {
+        let pad = 0.5 / size as f32;
+        p.clamp(pad, 1. - pad)
+    };
+    [texel(u, art.0), texel(v, art.1)]
 }
 
 fn compact(title: &str) -> String {
@@ -271,6 +353,7 @@ pub(super) fn layout(
     font: rl::Font,
     shape: Shape,
     art: Option<(i32, i32)>,
+    manual: bool,
 ) -> Vec<Vertex> {
     use Face::*;
     let mut page = Page {
@@ -284,7 +367,8 @@ pub(super) fn layout(
         Shape::Nes => "NES",
         _ => game.platform.label(),
     };
-    let serial = format!("PM {:03}", game.serial);
+    let digits = format!("{:03}", game.serial);
+    let serial = format!("PM {digits}");
     let number = format!("{family}  /  {serial}");
     let title = compact(&game.title);
     let picture = |page: &mut Page, face, frame| {
@@ -295,16 +379,42 @@ pub(super) fn layout(
         }
     };
     picture(&mut page, Front, frame);
+    let [x, y, w, h, _] = frame;
+    let r = (w * 0.072).min(h * 0.114);
+    page.seal(Front, x + w - r * 1.42, y + r * 1.5, r);
     page.title(frame, &title);
     if shape.boxed() {
         page.text(Front, [300., 29., 220., 30.], family, GOLD, false);
-        picture(&mut page, Back, [45., 97., 510., 295., 3.]);
-        page.text(Back, [300., 479., 490., 71.], &title, CREAM, false);
-        page.text(Back, [206., 638., 239., 35.], &number, GOLD, false);
-        for face in [Left, Right] {
-            page.text(face, [66., 43., 106., 33.], family, GOLD, false);
-            page.text(face, [66., 366., 511., 65.], &title, CREAM, true);
-            page.text(face, [66., 689., 111., 25.], &serial, GOLD, false);
+        picture(&mut page, Back, [42., 105., 336., 273., 3.]);
+        if let Some(size) = art {
+            for (y, focus) in [(105., [0.18, 0.36]), (252., [0.83, 0.63])] {
+                page.detail(Back, [397., y, 161., 126., 0.], size, focus, 1.88);
+            }
+        }
+        page.inscription(Back, &title, 481., 500., CREAM);
+        page.seal(Back, 96., 626., 45.);
+        page.text(Back, [228., 613., 144., 38.], family, GOLD, false);
+        page.text(Back, [445., 665., 182., 32.], &serial, 0x182729, false);
+        // All the lettering stays on the stationary portion of the binding.
+        let (first, second) = title_lines(&title, true);
+        for (face, x) in [(Left, 52.), (Right, 80.)] {
+            if let Some(size) = art {
+                page.detail(face, [x - 34., 34., 68., 72., 0.], size, [0.5, 0.4], 1.);
+            }
+            if let Some(second) = second {
+                for (dx, line) in [(18., first), (-18., second)] {
+                    page.text(face, [x + dx, 359., 451., 31.], line, CREAM, true);
+                }
+            } else {
+                page.text(face, [x, 359., 451., 70.], first, CREAM, true);
+            }
+            page.text(face, [x, 634., 78., 33.], family, GOLD, false);
+            page.text(face, [x, 687., 74., 24.], &digits, CREAM, false);
+        }
+        if manual {
+            picture(&mut page, Manual, [96., 161., 408., 276., 3.]);
+            page.inscription(Manual, &title, 517., 407., 0x142f33);
+            page.text(Manual, [300., 622., 320., 30.], &number, CREAM, false);
         }
     } else if shape == Shape::Gbc {
         page.text(Back, [300., 530., 347., 30.], &number, GOLD, false);
@@ -341,6 +451,41 @@ mod tests {
             vertices: Vec::new(),
             shape,
             font: rl::Font::default(),
+        }
+    }
+
+    #[test]
+    fn print_follows_the_lid_and_samples_inside_the_supplied_image() {
+        let games = crate::catalog::tour(std::path::Path::new("."), false);
+        for (game, shape) in games.iter().zip([Shape::Box, Shape::SquareBox]) {
+            for art in [None, Some((1, 448)), Some((448, 1)), Some((384, 384))] {
+                let font = rl::Font::default();
+                let closed = layout(game, font, shape, art, false);
+                let open = layout(game, font, shape, art, true);
+                assert!(open.starts_with(&closed));
+                assert!(open.len() > closed.len() && open.len() < 2000);
+                assert!(open[closed.len()..].iter().all(|v| {
+                    v.pos[2] >= geometry::HINGE / 600. && v.pos[2] < geometry::PAPER / 600.
+                }));
+                if let Some((w, h)) = art {
+                    let mut page = page(shape);
+                    page.detail(
+                        Face::Right,
+                        [46., 34., 68., 72., 0.],
+                        (w, h),
+                        [0.2, 0.8],
+                        1.88,
+                    );
+                    assert_eq!(page.vertices.len(), 6);
+                    for v in page.vertices {
+                        assert!(v.pos[2] < geometry::HINGE / 600.);
+                        assert!(v.uv.iter().zip([w, h]).all(|(&u, n)| {
+                            let pad = 0.5 / n as f32;
+                            (pad..=1. - pad).contains(&u)
+                        }));
+                    }
+                }
+            }
         }
     }
 
