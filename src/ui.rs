@@ -1,6 +1,6 @@
 //! A single logical gallery wall shared by wide, square and 4:3 screens.
 use crate::{
-    catalog::Game,
+    catalog::{Availability, Game},
     covers::Covers,
     exhibit::{self, Exhibits, Pose},
     paint::*,
@@ -95,12 +95,12 @@ impl Layout<'_> {
         panel(self.cell(x - w * 0.5, y - 13., w, 26.), self.c.line);
         self.caption(x, y, w - 3., 19., self.c.ink, label)
     }
-    fn cta(&self, x: f32, y: f32, width: f32, key: &str, label: &str) {
+    fn cta(&self, x: f32, y: f32, width: f32, key: &str, label: &str, accent: Color) {
         let c = self.c;
-        round(self.cell(x - width / 2., y - 21., width, 42.), c.brass);
+        round(self.cell(x - width / 2., y - 21., width, 42.), accent);
         let key_x = x - width / 2. + 24.;
         round(self.cell(key_x - 14., y - 14., 28., 28.), c.button);
-        self.caption(key_x, y, 24., 21., c.brass, key);
+        self.caption(key_x, y, 24., 21., accent, key);
         self.caption(x + 15., y, width - 55., 23., c.button, label)
     }
     fn hint(&self, x: f32, y: f32, key: &str, label: &str) {
@@ -391,6 +391,29 @@ impl Content<'_> {
             }
         }
     }
+    // The same short caption replaces Start on the focused exhibit and
+    // identifies unavailable cartridges before selection in both dense views.
+    fn status(&self, g: &Game) -> Option<(&'static str, Color)> {
+        let m = self.m;
+        let light = m.prefs.theme == Theme::Ivory;
+        let missing = rgb(if light { 0x97392a } else { 0xffa492 });
+        Some(match g.availability {
+            Availability::Ready => return None,
+            Availability::MissingRom => (m.tr("缺 ROM", "No ROM"), missing),
+            Availability::MissingData => (m.tr("缺资源", "No data"), missing),
+            Availability::Offline => (
+                m.tr("卡离线", "Offline"),
+                rgb(if light { 0x285a80 } else { 0x9ed6ff }),
+            ),
+            Availability::ExternalRom => (m.tr("需 ROM", "Link ROM"), self.l.c.muted),
+            Availability::Unverified => (m.tr("待确认", "Check"), self.l.c.muted),
+        })
+    }
+    fn badge(&self, x: f32, y: f32, label: &str, accent: Color) {
+        let l = self.l;
+        round(l.cell(x - 43., y - 13., 86., 26.), accent);
+        l.caption(x, y, 80., 18., l.c.button, label);
+    }
     fn wall(&self, objects: &mut Exhibits, cache: &mut Covers) {
         let (l, m) = (self.l, self.m);
         let (w, c) = (l.w, l.c);
@@ -444,6 +467,9 @@ impl Content<'_> {
                     )
                 }
             }
+            if let Some((label, accent)) = self.status(g) {
+                self.badge(x + cw / 2., y + d - 10., label, accent);
+            }
             if m.prefs.fav.contains(&g.id) {
                 round(l.cell(a + d - 24., y + 6., 22., 22.), c.wall);
                 l.center(a + d - 13., y + 17., 18., c.brass, "\u{e46a}")
@@ -487,13 +513,13 @@ impl Content<'_> {
                 l.center(45., y, 24., ink, "\u{e1da}")
             }
             let fav = m.prefs.fav.contains(&g.id);
-            l.bold(ROW, ink).draw(
-                75. * l.u,
-                y * l.u,
-                0.,
-                &g.title,
-                (width - if fav { 97. } else { 66. }) * l.u,
-            );
+            let mut space = width - if fav { 97. } else { 66. };
+            if let Some((label, accent)) = self.status(g) {
+                self.badge(75. + space - 43., y, label, accent);
+                space -= 92.;
+            }
+            l.bold(ROW, ink)
+                .draw(75. * l.u, y * l.u, 0., &g.title, space * l.u);
             if fav {
                 l.center(width - 3., y, 20., ink, "\u{e46a}")
             }
@@ -556,7 +582,7 @@ impl Content<'_> {
         };
         l.caption(x, y, l.w - 50., 36., c.ink, title);
         l.caption(x, y + 43., l.w - 48., 22., c.muted, sub);
-        l.cta(x, y + 100., 142., self.confirm(), action)
+        l.cta(x, y + 100., 142., self.confirm(), action, c.brass)
     }
     fn menu(&self) {
         let (l, m) = (self.l, self.m);
@@ -666,6 +692,25 @@ impl Content<'_> {
         let (l, m) = (self.l, self.m);
         let (w, c, y) = (l.w, l.c, l.h - FOOT / 2.);
         bar(l.cell(0., l.h - FOOT, w, 1.), c.line);
+        if m.rom_prompt {
+            let text = m.tr(
+                "请先在系统游戏详情里绑定 ROM",
+                "Link your ROM in the game's system details first",
+            );
+            let width = (l.bold(21., c.ink).width(text) / l.u + 36.).min(w - 42.);
+            round(l.cell((w - width) / 2., BAR + 13., width, 38.), c.field);
+            l.caption(w / 2., BAR + 32., width - 16., 21., c.ink, text);
+            l.hint(w / 2. - 188., y, self.back(), m.tr("返回", "Back"));
+            l.cta(
+                w / 2. + 78.,
+                y,
+                224.,
+                "X",
+                m.tr("已绑定，启动", "Linked · Play"),
+                c.brass,
+            );
+            return;
+        }
         if m.menu.is_some() || m.selected().is_none() {
             if m.menu.is_some() {
                 l.hint(24., y, self.confirm(), m.tr("确认", "OK"));
@@ -707,7 +752,11 @@ impl Content<'_> {
             Source::Preview => m.tr("试用", "Preview"),
             _ => m.tr("授权", "Access"),
         };
-        l.cta(mid, y, 148., self.confirm(), primary);
+        if let Some((label, accent)) = m.selected().and_then(|g| self.status(g)) {
+            l.cta(mid, y, 158., self.confirm(), label, accent);
+        } else {
+            l.cta(mid, y, 148., self.confirm(), primary, c.brass);
+        }
         let favorite = m.selected().is_some_and(|g| m.prefs.fav.contains(&g.id));
         l.key(mid + 133. * stretch, y, 69., "SELECT");
         l.center(
@@ -749,6 +798,7 @@ impl Content<'_> {
             150.,
             self.confirm(),
             if m.parallax { "2D" } else { "HD-2D" },
+            c.brass,
         );
         l.bold(20., c.muted)
             .right((w - 22.) * l.u, y * l.u, m.tr("导览", "Tour"));

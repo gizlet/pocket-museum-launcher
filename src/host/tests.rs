@@ -11,7 +11,7 @@ const RAG: &str = "github.com/gizlet/runtime-rag";
 fn app() -> Value {
     json!({"id": ID, "kind": "app", "name": "Star Patrol", "localized_name": "星际巡逻",
         "version": "1.0.0", "category": "game", "platform": "gb", "runner": RAG,
-        "entry_extension": "gbc"})
+        "entry_extension": "gbc", "playability": "ready"})
 }
 
 fn hello(mode: &str, caps: &[&str]) -> Value {
@@ -155,6 +155,67 @@ fn old_host_and_broker_use_only_matching_public_manifests() {
         wrong[key] = value.into();
         f.manifest(&wrong);
         assert!(f.lib.game(&old, 1).is_none(), "{wrong}");
+    }
+}
+
+#[test]
+fn ordinary_rom_requires_a_nonempty_public_file_or_payload() {
+    use Availability::*;
+    let f = Fixture::new();
+    let mut meta = manifest();
+    meta["assets"] = json!([{"required":false,"download":false,"kind":"file","mount":"bonus.bin"}]);
+    f.manifest(&meta);
+    let state = || f.lib.game(&cli_row(), 1).unwrap().availability;
+    assert_eq!(state(), MissingRom);
+    let dir = f.dir.join("rom");
+    fs::create_dir(&dir).unwrap();
+    let entry = dir.join("play.GBC");
+    fs::write(&entry, []).unwrap();
+    assert_eq!(state(), MissingRom);
+    fs::write(&entry, [1]).unwrap();
+    assert_eq!(state(), Ready);
+    let mut missing = app();
+    missing["playability"] = json!("missing");
+    assert_eq!(f.lib.game(&missing, 1).unwrap().availability, MissingData);
+    fs::remove_file(&entry).unwrap();
+    std::os::unix::fs::symlink(f.dir.join("manifest.json"), &entry).unwrap();
+    assert_eq!(state(), MissingRom);
+    meta["payload"] = json!("game.sqfs");
+    f.manifest(&meta);
+    assert_eq!(state(), MissingRom);
+    fs::write(f.dir.join("game.sqfs"), b"hsqs").unwrap();
+    assert_eq!(state(), Ready);
+}
+
+#[test]
+fn only_confirmed_required_mounts_can_supply_an_external_entry() {
+    use Availability::*;
+    let f = Fixture::new();
+    for (kind, mount) in [("file", "rom/play.GBC"), ("dir", "rom"), ("dir", "")] {
+        let mut meta = manifest();
+        meta["schema"] = json!(5);
+        meta["assets"] = json!([{"name":"game","kind":kind,"mount":mount,"download":false}]);
+        f.manifest(&meta);
+        assert_eq!(f.lib.game(&cli_row(), 1).unwrap().availability, ExternalRom);
+        for (report, expected) in [
+            ("ready", Ready),
+            ("offline", Offline),
+            ("missing", MissingRom),
+            ("other", Unverified),
+        ] {
+            let mut row = app();
+            row["playability"] = json!(report);
+            assert_eq!(f.lib.game(&row, 1).unwrap().availability, expected);
+        }
+        meta["assets"][0]["required"] = json!(false);
+        f.manifest(&meta);
+        assert_eq!(f.lib.game(&app(), 1).unwrap().availability, MissingRom);
+    }
+    for (kind, mount) in [("dir", "ro"), ("file", "rom"), ("dir", "rom/play.GBC")] {
+        let mut meta = manifest();
+        meta["assets"] = json!([{"kind":kind,"mount":mount,"download":false}]);
+        f.manifest(&meta);
+        assert_eq!(f.lib.game(&app(), 1).unwrap().availability, MissingRom);
     }
 }
 
@@ -435,10 +496,136 @@ fn filtered_library_restores_selection_and_launches_only_the_listed_game() {
             assert_eq!((games[0].serial, games[1].serial), (1, 2));
             let mut unknown = games[0].clone();
             unknown.id = "dev.mock.hidden".into();
-            assert!(host.launch(&unknown).is_err());
-            assert!(matches!(host.launch(&games[0]), Ok(Handoff::Exit)));
+            assert!(host.launch(&unknown, Launch::Play).is_err());
+            assert!(matches!(
+                host.launch(&games[0], Launch::Play),
+                Ok(Handoff::Exit)
+            ));
         },
     );
+}
+
+#[test]
+fn a_shell_remains_visible_and_rechecking_does_not_auto_launch() {
+    let mut missing = app();
+    missing["playability"] = json!("missing");
+    let mut offline = app();
+    offline["playability"] = json!("offline");
+    session(
+        hello("launcher", &["apps.read", "apps.launch"]),
+        vec![
+            ("apps.list", json!({}), json!({"apps":[missing]})),
+            ("apps.get", json!({"id":ID}), json!({"app":offline})),
+            ("apps.get", json!({"id":ID}), json!({"app":app()})),
+            ("apps.get", json!({"id":ID}), json!({"app":app()})),
+            (
+                "apps.launch",
+                json!({"id":ID,"args":[MODE]}),
+                json!({"handoff":"exit_to_run"}),
+            ),
+        ],
+        |host| {
+            let mut game = host.games().unwrap().pop().unwrap();
+            assert_eq!(game.availability, Availability::MissingRom);
+            assert!(matches!(
+                host.launch(&game, Launch::Play),
+                Err(HostError::Blocked(Availability::MissingRom))
+            ));
+            game.availability = host.check(&game).unwrap();
+            assert_eq!(game.availability, Availability::Offline);
+            assert!(matches!(
+                host.launch(&game, Launch::Play),
+                Err(HostError::Blocked(Availability::Offline))
+            ));
+            game.availability = host.check(&game).unwrap();
+            assert_eq!(game.availability, Availability::Ready);
+            assert!(matches!(
+                host.launch(&game, Launch::Play),
+                Ok(Handoff::Exit)
+            ));
+        },
+    );
+}
+
+#[test]
+fn external_rom_confirmation_requires_a_legacy_binding_and_never_overrides_the_host() {
+    let f = Fixture::new();
+    let mut meta = manifest();
+    meta["schema"] = json!(5);
+    meta["assets"] = json!([{"name":"rom","kind":"file","mount":"rom/play.GBC","download":false}]);
+    f.manifest(&meta);
+    for (reported, expected) in [
+        (None, None),
+        (Some("missing"), Some(Availability::MissingRom)),
+        (Some("offline"), Some(Availability::Offline)),
+    ] {
+        let mut current = cli_row();
+        if let Some(status) = reported {
+            current["playability"] = json!(status);
+        }
+        let mut calls = vec![
+            ("apps.list", json!({}), json!({"apps":[cli_row()]})),
+            ("apps.get", json!({"id":ID}), json!({"app":current})),
+        ];
+        if expected.is_none() {
+            calls.push((
+                "apps.launch",
+                json!({"id":ID,"args":[MODE]}),
+                json!({"handoff":"exit_to_run"}),
+            ));
+        }
+        session(
+            hello("launcher", &["apps.read", "apps.launch"]),
+            calls,
+            |host| {
+                host.library.root = f.lib.root.clone();
+                let game = host.games().unwrap().pop().unwrap();
+                assert!(matches!(
+                    host.launch(&game, Launch::Play),
+                    Err(HostError::Blocked(Availability::ExternalRom))
+                ));
+                let result = host.launch(&game, Launch::LinkedRom);
+                if let Some(status) = expected {
+                    assert!(matches!(result, Err(HostError::Blocked(s)) if s == status));
+                } else {
+                    assert!(matches!(result, Ok(Handoff::Exit)));
+                }
+            },
+        );
+    }
+}
+
+#[test]
+fn card_removal_before_or_during_handoff_keeps_the_museum_open() {
+    for (report, code, expected) in [
+        ("missing", "assets_missing", Availability::MissingRom),
+        ("offline", "assets_offline", Availability::Offline),
+    ] {
+        for late in [false, true] {
+            let mut detail = app();
+            if !late {
+                detail["playability"] = json!(report);
+            }
+            let mut calls = vec![
+                ("apps.list", json!({}), json!({"apps":[app()]})),
+                ("apps.get", json!({"id":ID}), json!({"app":detail})),
+            ];
+            if late {
+                calls.push((
+                    "apps.launch",
+                    json!({"id":ID,"args":[MODE]}),
+                    json!({"error":{"code":code}}),
+                ));
+            }
+            session(hello("app", &["apps.read", "apps.launch"]), calls, |host| {
+                let game = host.games().unwrap().pop().unwrap();
+                assert!(
+                    matches!(host.launch(&game, Launch::Play), Err(HostError::Blocked(status)) if status == expected)
+                );
+                assert!(!host.should_exit());
+            });
+        }
+    }
 }
 
 #[test]
@@ -453,7 +640,7 @@ fn preview_and_missing_grants_never_attempt_launch() {
             |host| {
                 let games = host.games().unwrap();
                 assert!(!host.can_launch());
-                assert!(host.launch(&games[0]).is_err());
+                assert!(host.launch(&games[0], Launch::Play).is_err());
             },
         );
     }
@@ -479,7 +666,7 @@ fn rejected_or_replaced_game_cannot_receive_a_launch_argument() {
             ],
             |host| {
                 let games = host.games().unwrap();
-                assert!(host.launch(&games[0]).is_err());
+                assert!(host.launch(&games[0], Launch::Play).is_err());
             },
         );
     }
@@ -501,7 +688,7 @@ fn handoff_preempts_the_rpc_and_a_refusal_keeps_the_session_open() {
             ],
             |host| {
                 let games = host.games().unwrap();
-                let result = host.launch(&games[0]);
+                let result = host.launch(&games[0], Launch::Play);
                 assert_eq!(matches!(result, Ok(Handoff::Exit)), exit);
                 assert_eq!(host.should_exit(), exit);
             },
@@ -520,7 +707,7 @@ fn malformed_refresh_discards_old_launch_eligibility() {
         |host| {
             let games = host.games().unwrap();
             assert!(host.games().is_err());
-            assert!(host.launch(&games[0]).is_err());
+            assert!(host.launch(&games[0], Launch::Play).is_err());
         },
     );
 }
@@ -571,9 +758,14 @@ fn secondary_requires_verified_unconfigured_adult_app_and_exact_arguments() {
     assert_eq!(rows.len(), 1);
     let mut host = Host::new(Connection::Secondary, greeting);
     let game = host.library.game(&app(), 1).unwrap();
-    assert!(host.launch(&game).is_err());
+    assert!(host.launch(&game, Launch::Play).is_err());
     host.listed.insert(ID.into(), game.platform);
-    assert!(matches!(host.launch(&game), Ok(Handoff::Secondary(id)) if id == ID));
+    let mut shell = game;
+    shell.availability = Availability::Unverified;
+    assert!(matches!(
+        host.launch(&shell, Launch::Play),
+        Err(HostError::Blocked(Availability::Unverified))
+    ));
     let command = secondary_command(ID);
     assert_eq!(command.get_program(), "gizlet");
     assert_eq!(

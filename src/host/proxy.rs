@@ -1,7 +1,7 @@
 //! JSON lines over GIZLET_HOST_SOCK. A blocking reader keeps idle frames cheap and
 //! receives handoffs even while there are no requests in progress.
 
-use super::Hello;
+use super::{Availability, Hello, HostError};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
@@ -85,9 +85,9 @@ impl Proxy {
         self.exiting
     }
 
-    pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+    pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, HostError> {
         if self.should_exit() {
-            return Err("Gizlet session ended".into());
+            return Err(HostError::Other("Gizlet session ended".into()));
         }
         self.request_id += 1;
         let request = json!({ "id": self.request_id, "method": method, "params": params });
@@ -107,8 +107,13 @@ impl Proxy {
             let code = message["error"]["code"]
                 .as_str()
                 .unwrap_or("request failed");
+            // Media can disappear between apps.get and the final handoff.
             let reason = message["error"]["message"].as_str().unwrap_or_default();
-            return Err(format!("{method}: {code} {reason}"));
+            return Err(match code {
+                "assets_missing" => HostError::Blocked(Availability::MissingRom),
+                "assets_offline" => HostError::Blocked(Availability::Offline),
+                _ => HostError::Other(format!("{method}: {code} {reason}")),
+            });
         }
     }
 }
