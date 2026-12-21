@@ -77,7 +77,7 @@ save(face, 'lip')
 
 # Top row of power.png contains three defocused gallery walls and one soft
 # contact shadow. Crossfade to the matching wall as the empty case recedes.
-atlas = Image.new('RGBA', (768, 336))
+atlas = Image.new('RGBA', (768, 480))
 for i, theme in enumerate(['night', 'ivory', 'walnut']):
     wall = Image.open(OUT / f'{theme}.jpg').resize((192, 96), Image.Resampling.LANCZOS)
     atlas.paste(wall.filter(ImageFilter.GaussianBlur(1.5)), (i * 192, 0))
@@ -85,7 +85,7 @@ shadow = Image.new('RGBA', (192, 96))
 ImageDraw.Draw(shadow).rounded_rectangle((18, 11, 174, 85), radius=8, fill=(10, 6, 8, 255))
 atlas.paste(shadow.filter(ImageFilter.GaussianBlur(5)), (576, 0))
 
-# Five small inlays share the same brass housing. Left column is the unlit
+# Eight small inlays share the same brass housing. Left column is the unlit
 # faceplate and right column is the luminous lens with its spill on the enamel.
 for i, (enamel, led, hot) in enumerate([
     ('c27154 902c27 4b1519 9e4032', 'ff762b', 'fff1a5'),  # FC
@@ -93,16 +93,19 @@ for i, (enamel, led, hot) in enumerate([
     ('dfddc6 b3b1a1 867f72 b3b09b', 'abe248', 'f3ffc3'),  # GB
     ('7bd4bd 207a78 134143 368883', '28e0c3', 'c4fff8'),  # GBC
     ('968fda 584c94 272448 4a427c', '6dbbff', 'e3fcff'),  # GBA
+    ('d0cedc 8a869e 49445b 9c98ad', 'b98cff', 'f2e6ff'),  # SNES
+    ('dfd7ca b1a797 6c352a 9a8f80', 'ff8a38', 'fff0cc'),  # PCE
+    ('9ca8b0 4f5c68 232d36 697885', '4ef0c8', 'e2fff7'),  # WSwan
 ]):
     bezel = Image.new('RGBA', SIZE)
-    radius = [4, 1, 3, 7, 9][i]
+    radius = [4, 1, 3, 7, 9, 8, 2, 6][i]
     plate(bezel, [147, 61, 333, 82], '0e0d0e 151417 928372', radius)
     plate(bezel, [149, 63, 331, 80], enamel, radius, grain=3)
     for side in [-1, 1]:
-        for k in range([2, 5, 2, 3, 4][i]):
+        for k in range([2, 5, 2, 3, 4, 4, 3, 3][i]):
             x = 240 + side * (49 + k * 8)
-            slope = [-3, 0, -5, 0, 4 * side][i]
-            material = [GOLD, '1b1c20', '823953 492033', '97fff2 309a90', '262142 796eb7'][i]
+            slope = [-3, 0, -5, 0, 4 * side, 0, 2 * side, -3 * side][i]
+            material = [GOLD, '1b1c20', '823953 492033', '97fff2 309a90', '262142 796eb7', '5a4f78 9e92c4', 'c9693b 5b2618', '284752 6ab7b2'][i]
             plate(bezel, [x-2, 67, x+2, 67, x+2+slope, 76, x-2+slope, 76], material, horizontal=True)
     plate(bezel, [202, 64, 278, 79], '090909 181715 776747', 7)
     plate(bezel, [204, 66, 276, 77], '090a0d 27252a', 5)

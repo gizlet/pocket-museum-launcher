@@ -6,6 +6,9 @@ pub enum Platform {
     Gb,
     Gbc,
     Gba,
+    Snes,
+    Pce,
+    Wswan,
 }
 impl Platform {
     pub fn label(self) -> &'static str {
@@ -14,6 +17,9 @@ impl Platform {
             Self::Gb => "GB",
             Self::Gbc => "GBC",
             Self::Gba => "GBA",
+            Self::Snes => "SNES",
+            Self::Pce => "PCE",
+            Self::Wswan => "WSwan",
         }
     }
     pub fn core(self) -> &'static str {
@@ -21,6 +27,9 @@ impl Platform {
             Self::Nes => "Nestopia",
             Self::Gb | Self::Gbc => "Gambatte",
             Self::Gba => "mGBA",
+            Self::Snes => "bsnes-mercury",
+            Self::Pce => "Beetle PCE Fast",
+            Self::Wswan => "Beetle WonderSwan",
         }
     }
 }

@@ -19,6 +19,17 @@ fn knock(shell: Shell, t: f32) -> f32 {
                 + 0.056 * ring(t - 0.020, 1183., 146.)
         }
         Shell::Gba => 0.103 * mode(563., 206.) + 0.069 * mode(1535., 290.),
+        Shell::Snes => {
+            0.092 * mode(330., 88.)
+                + 0.056 * mode(985., 142.)
+                + 0.044 * ring(t - 0.015, 1540., 112.)
+        }
+        Shell::Pce => 0.072 * mode(1180., 265.) + 0.068 * mode(2940., 340.),
+        Shell::Wswan => {
+            0.088 * mode(648., 176.)
+                + 0.054 * mode(1990., 230.)
+                + 0.048 * ring(t - 0.014, 1410., 165.)
+        }
     }
 }
 
@@ -38,6 +49,9 @@ pub(super) fn snap(shell: Shell, latch: &[f32]) -> Clip {
         Shell::Gb => (1.22, 0.036, 0.14),
         Shell::Gbc => (1.11, 0.042, 0.18),
         Shell::Gba => (1.04, 0.033, 0.14),
+        Shell::Snes => (0.87, 0.044, 0.21),
+        Shell::Pce => (1.31, 0.029, 0.11),
+        Shell::Wswan => (1.16, 0.031, 0.16),
     };
     let read = |time: f32| {
         let pos = time.max(0.) * RATE as f32;
@@ -99,6 +113,9 @@ pub(super) fn lift(shell: Shell) -> Clip {
         Shell::Gb => 0.121,
         Shell::Gbc => 0.127,
         Shell::Gba => 0.102,
+        Shell::Snes => 0.149,
+        Shell::Pce => 0.095,
+        Shell::Wswan => 0.112,
     };
     let mut slide = grain(47, 0.37);
     Clip::synth(0.224, |t| {

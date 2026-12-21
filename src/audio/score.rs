@@ -60,6 +60,17 @@ fn motif(shell: Shell, t: f32, speed: f32) -> f32 {
                 + 0.70 * note(0.193, 2. * D, 11., 2.)
         }
         Shell::Gba => 0.81 * note(0., 2. * D, 10., 2.) + 0.63 * note(0.032, D, 8., 3.),
+        Shell::Snes => {
+            0.78 * note(0., D, 8., 2.)
+                + 0.56 * note(0.085, A, 10., 2.)
+                + 0.62 * note(0.180, 2. * D, 9., 2.)
+        }
+        Shell::Pce => 0.78 * note(0., 2. * A, 16., 3.) + 0.56 * note(0.068, 2. * D, 14., 2.),
+        Shell::Wswan => {
+            0.78 * note(0., A, 12., 3.)
+                + 0.54 * note(0.058, 2. * D, 14., 2.)
+                + 0.64 * note(0.158, A, 11., 2.)
+        }
     }
 }
 
@@ -83,8 +94,8 @@ fn layer(mut clip: Clip, shell: Shell, speed: f32, gain: f32) -> Clip {
 pub(super) fn hall(shell: Shell, chime: &[f32]) -> Clip {
     // Give the bell a separate register from the first note of the motif.
     let hz = match shell {
-        Shell::Nes => 2. * D,
-        Shell::Gbc => D,
+        Shell::Nes | Shell::Pce => 2. * D,
+        Shell::Gbc | Shell::Wswan => D,
         _ => A,
     };
     let bell = Clip::shape(chime, hz / 415., 0.63, 0.118, 5.3);

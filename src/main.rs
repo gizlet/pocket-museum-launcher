@@ -369,6 +369,81 @@ fn capture(
         m.menu = Some(6);
         save("settings-full", m)?;
         m.menu = None;
+        // Proof-only exhibits for SNES, PCE (HuCard) and WonderSwan, plus full 9-tab header check.
+        let mut extended = m.games.clone();
+        for (id, platform, title, subtitle) in [
+            (
+                "proof:snes",
+                catalog::Platform::Snes,
+                "琥珀编年",
+                "AMBER CHRONICLE",
+            ),
+            (
+                "proof:pce",
+                catalog::Platform::Pce,
+                "赤焰航线",
+                "CRIMSON LANE",
+            ),
+            (
+                "proof:wswan",
+                catalog::Platform::Wswan,
+                "白羽回廊",
+                "SILVER ARCADE",
+            ),
+        ] {
+            extended.push(catalog::Game {
+                id: id.into(),
+                title: if m.zh { title } else { subtitle }.into(),
+                platform,
+                availability: Availability::Ready,
+                art: None,
+                alternative_art: Vec::new(),
+                subtitle: subtitle.into(),
+                serial: extended.len() + 1,
+                installed_at: 0,
+                last_played_at: 0,
+            });
+        }
+        let mut all = Museum::new(extended, Prefs::default(), Source::Tour, m.zh, None);
+        all.elapsed = 0.4;
+        all.idle = 2.5;
+        all.prefs.theme = Theme::Night;
+        for (slug, idx) in [("snes", 8), ("pce", 9), ("wswan", 10)] {
+            all.cursor = idx;
+            all.inspect = false;
+            all.zoom = 0.;
+            all.yaw = -0.20;
+            all.prefs.boxed = false;
+            all.case_open = 0.;
+            all.case_goal = false;
+            all.detail = false;
+            all.launch = None;
+            save(&format!("{slug}-stage"), &all)?;
+            all.inspect = true;
+            all.zoom = 1.;
+            all.yaw = 3.64;
+            save(&format!("{slug}-back"), &all)?;
+            all.yaw = 0.;
+            all.prefs.boxed = true;
+            all.case_goal = true;
+            all.case_open = 1.;
+            save(&format!("{slug}-case"), &all)?;
+            all.case_goal = false;
+            all.case_open = 0.;
+            all.prefs.boxed = false;
+            all.launch = Some(0.65);
+            save(&format!("{slug}-insert"), &all)?;
+            all.launch = None;
+            all.detail = true;
+            save(&format!("{slug}-journal"), &all)?;
+            all.detail = false;
+        }
+        all.cursor = 8;
+        all.inspect = false;
+        all.zoom = 0.;
+        all.prefs.theme = Theme::Ivory;
+        all.yaw = -0.18;
+        save("all-halls", &all)?;
         m.items.clear();
         m.games.clear();
         save("empty", m)?;
@@ -380,10 +455,8 @@ fn capture(
 
 fn tour(opts: &Options) -> Museum {
     let games = catalog::tour(&opts.assets, opts.zh);
-    let mut prefs = Prefs {
-        fav: [games[3].id.clone(), games[7].id.clone()].into(),
-        ..Prefs::default()
-    };
+    let mut prefs = Prefs::default();
+    prefs.fav = [games[3].id.clone(), games[7].id.clone()].into();
     // Fictional exhibits have their own clearly marked sample log. This
     // instance never reads or writes the player's journal or invokes a game.
     for i in [0, 3, 7] {

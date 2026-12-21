@@ -50,9 +50,21 @@ enum Shell {
     Gb,
     Gbc,
     Gba,
+    Snes,
+    Pce,
+    Wswan,
 }
 
-const SHELLS: [Shell; 5] = [Shell::Fc, Shell::Nes, Shell::Gb, Shell::Gbc, Shell::Gba];
+const SHELLS: [Shell; 8] = [
+    Shell::Fc,
+    Shell::Nes,
+    Shell::Gb,
+    Shell::Gbc,
+    Shell::Gba,
+    Shell::Snes,
+    Shell::Pce,
+    Shell::Wswan,
+];
 
 impl Cue {
     fn interval(self) -> Duration {
@@ -140,6 +152,9 @@ impl Audio {
             Platform::Gb => Shell::Gb,
             Platform::Gbc => Shell::Gbc,
             Platform::Gba => Shell::Gba,
+            Platform::Snes => Shell::Snes,
+            Platform::Pce => Shell::Pce,
+            Platform::Wswan => Shell::Wswan,
         };
         let mix = self.requested.get();
         if shell != mix.shell {
@@ -701,6 +716,9 @@ mod tests {
             (Platform::Gb, true, Shell::Gb),
             (Platform::Gbc, false, Shell::Gbc),
             (Platform::Gba, true, Shell::Gba),
+            (Platform::Snes, false, Shell::Snes),
+            (Platform::Pce, false, Shell::Pce),
+            (Platform::Wswan, false, Shell::Wswan),
             (Platform::Nes, false, Shell::Fc),
         ] {
             for _ in 0..60 {
@@ -728,6 +746,9 @@ mod tests {
                 (Shell::Gb, 0.),
                 (Shell::Gbc, 0.),
                 (Shell::Gba, 0.),
+                (Shell::Snes, 0.),
+                (Shell::Pce, 0.),
+                (Shell::Wswan, 0.),
                 (Shell::Fc, 0.)
             ]
         );
@@ -884,7 +905,7 @@ mod tests {
                 assert!(clip.samples.iter().all(|sample| sample.is_finite()));
                 match cue {
                     Cue::Tick | Cue::Page => assert!(loudest < 0.09),
-                    Cue::Hall => assert!((0.095..0.18).contains(&loudest)),
+                    Cue::Hall => assert!((0.095..0.18).contains(&loudest), "Hall peak {loudest}"),
                     Cue::Lift | Cue::Unbox => assert!(loudest < 0.28),
                     _ => {}
                 }

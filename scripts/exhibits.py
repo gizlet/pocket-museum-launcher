@@ -24,6 +24,9 @@ SHAPES = {
     'gba': (357, 84, (77, 99, 446, 222, 12)),
     'fc': (390, 92, (45, 59, 510, 275, 12)),
     'nes': (660, 84, (190, 39, 368, 451, 8)),
+    'snes': (414, 98, (74, 68, 452, 256, 14)),
+    'pce': (678, 34, (58, 134, 484, 402, 12)),
+    'wswan': (402, 72, (56, 96, 488, 234, 12)),
     'box': (732, 132, (21, 58, 558, 636, 4)),
 }
 GOLD = '#dfb56e'
@@ -216,7 +219,7 @@ def board():
 
 def shell(kind, back):
     h, _, frame = SHAPES[kind]
-    short = h < 400
+    short = h < 430
     p = Panel(600, h, (207, 190, 165, 158, 134))
     p.rect(10, 10, 580, h - 20, '#00000054', 15, 4)
     p.rect(14, 14, 572, h - 28, '#ffffff50', 12, 2)
@@ -228,6 +231,27 @@ def shell(kind, back):
         for x in (23, 540):
             p.inset(x, 93, 37, h - 114, 5)
             p.rect(x + 9, 99, 19, h - 122, '#00000021', 3)
+    if kind == 'snes':
+        # Wide rounded 16-bit cartridge with recessed side flutes and arched brow ribs.
+        for x in (18, 548):
+            p.inset(x, 70, 34, h - 128, 8)
+            for j in range(5):
+                p.rect(x + 7, 86 + j * 48, 20, 30, [96, 138, 188], 4)
+    if kind == 'pce':
+        # Laminated thin card: clean top grip band and dark contact edge.
+        p.rect(18, 18, 564, 92, [218, 205, 194, 176], 10)
+        p.rect(22, 110, 556, 6, '#c9693b', 2)
+        p.rect(28, h - 108, 544, 86, ['#2a2f34', '#161b20', '#20262c'], 10)
+        p.rect(36, h - 100, 528, 70, '#5a6368', 6, 2)
+        p.rect(48, h - 86, 504, 10, '#0f1419', 3)
+    if kind == 'wswan':
+        # Compact wide shell with raised finger ridge and slim asymmetric notches.
+        p.rect(4, 5, 592, 68, [224, 196, 178, 146], 10)
+        p.rect(0, 72, 600, 8, [70, 94, 112, 168])
+        for x in (16, 552):
+            p.inset(x, 96, 32, h - 128, 5)
+            for j in range(6):
+                p.rect(x + 6, 110 + j * 40, 20, 12, [74, 110, 166], 3)
     if kind == 'gbc':
         for x in [27, 560]:
             p.inset(x, 23, 13, 634, 6)
@@ -240,22 +264,42 @@ def shell(kind, back):
         if kind == 'gbc':
             p.rect(107, 503, 386, 54, '#18191be0', 5)
             p.rect(109, 505, 382, 50, GOLD, 5, 2)
-        else:
-            y, height = (101, 144) if short else (167, 276)
+        elif kind == 'pce':
+            # Smooth card back with technical plate and bottom contact window, no screws.
+            y, height = 176, 236
+            for row in range(3):
+                p.rect(76, 48 + 14 * row, 448, 8, [96, 146, 212], 4)
             p.inset(73, y - 5, 454, height + 10, 10)
             p.rect(78, y, 444, height, ['#293132', '#13191e'], 8)
             p.rect(84, y + 6, 432, height - 12, '#debd83', 5, 2)
             p.rect(148, y + round(height * .595), 304, 3, '#d0a464')
             for x in (103, 497):
                 p.star(x, y + height // 2, 11, GOLD)
-            if not short:
+            p.pins(52, h - 38, 496, 26)
+        else:
+            back_plate = {
+                'snes': (108, 152),
+                'wswan': (104, 148),
+            }.get(kind, (101, 144) if short else (167, 276))
+            y, height = back_plate
+            p.inset(73, y - 5, 454, height + 10, 10)
+            p.rect(78, y, 444, height, ['#293132', '#13191e'], 8)
+            p.rect(84, y + 6, 432, height - 12, '#debd83', 5, 2)
+            p.rect(148, y + round(height * .595), 304, 3, '#d0a464')
+            for x in (103, 497):
+                p.star(x, y + height // 2, 11, GOLD)
+            if kind in ('snes', 'wswan'):
+                for row in range(3):
+                    p.rect(88, 30 + 16 * row, 424, 9, [84, 138, 212], 4)
+            elif not short:
                 for row in range(4):
                     p.rect(78, 60 + 16 * row, 444, 9, [79, 137, 227], 4)
                 for x in (95, 488):
                     p.inset(x, 485, 17, 107, 5)
             p.pins(69, h - 29, 462, 30)
-        p.screw(300, h - 62)
-        if kind in ('nes', 'fc'):
+        if kind != 'pce':
+            p.screw(300, h - 62)
+        if kind in ('nes', 'fc', 'snes'):
             for x in (51, 549):
                 p.screw(x, 50)
     else:
@@ -269,6 +313,25 @@ def shell(kind, back):
                 p.text(300, cy + dy, 'POCKET  ' + kind.upper(), size, color, True)
             if kind == 'gb':
                 p.rect(513, 0, 87, 64, 174)
+        if kind == 'snes':
+            for x in (20, 448):
+                for j in range(3):
+                    p.rect(x, 18 + j * 13, 132, 8, [82, 118, 208], 3)
+            p.inset(160, 15, 280, 40, 19)
+            for dy, color in [(3, 235), (-1, 45), (0, 72)]:
+                p.text(300, 35 + dy, 'POCKET  SNES', 28, color, True)
+        if kind == 'pce':
+            p.inset(98, 29, 404, 66, 30)
+            for dy, color in [(3, 238), (-2, 42), (0, 68)]:
+                p.text(300, 62 + dy, 'POCKET  PCE', 40, color, True)
+            p.pins(54, h - 60, 492, 34)
+        if kind == 'wswan':
+            p.inset(112, 14, 376, 48, 22)
+            for x in (16, 506):
+                for j in range(3):
+                    p.rect(x, 22 + j * 12, 78, 7, [70, 112, 186, 220], 3)
+            for dy, color in [(3, 235), (-1, 44), (0, 70)]:
+                p.text(300, 38 + dy, 'POCKET  WS', 33, color, True)
         if kind == 'fc':
             for j in range(4):
                 p.rect(20, 9 + j * 9, 560, 8, [78, 114, 219], 3)
@@ -284,7 +347,7 @@ def shell(kind, back):
         p.rect(x - 7, y - 6, w + 14, height + 13, ['#473316', '#f0ce84', '#915a2d', '#fce1a7'], r + 4)
         p.rect(x - 3, y - 2, w + 6, height + 5, '#36291d', r + 2)
         p.mount(frame)
-        if kind != 'gba':
+        if kind not in ('gba', 'pce'):
             center = y + height + (h - y - height) * .48
             for dy, color in [(3, '#ffffff94'), (0, '#00000080')]:
                 p.pen.polygon([(278, center - 7 + dy), (322, center - 7 + dy), (300, center + 12 + dy)], color)
@@ -445,6 +508,13 @@ def edges(kind, h, d):
             p.rect(8, 8, 584, d - 16, GOLD, 3, 2)
             p.text(300, d // 2, 'POCKET MUSEUM', 44, CREAM)
             p.rect(14, d - 18, 572, 3, '#081914')
+    elif kind == 'pce':
+        side = Panel(d, h, (118, 196, 212, 186, 192, 118), 1)
+        side.rect(d // 2 - 1, 0, 2, h, '#00000060')
+        side.rect(d // 2 + 1, 0, 1, h, '#ffffff65')
+        top.rect(0, d // 2 - 1, 600, 2, [108, 148, 212])
+        base.rect(30, 4, 540, d - 8, [16, 36, 22], 4)
+        base.pins(52, d // 2 - 12, 496, 24)
     else:
         for j in range(6):
             side.rect(7, 22 + j * 10, d - 14, 8, [71, 136, 218], 3)
@@ -462,7 +532,8 @@ def paint(kind, h, d):
     w = 1200 + d
     acrylic = kind == 'gbc'
     extra = 600 if acrylic else 320 if kind == 'box' else 0
-    atlas = Image.new('RGBA' if acrylic else 'RGB', (w + extra, h + d), '#777777')
+    edge = max(d, 84)
+    atlas = Image.new('RGBA' if acrylic else 'RGB', (max(w + extra, 1284), h + edge), '#777777')
     for back in (False, True):
         atlas.paste(carton(back) if kind == 'box' else shell(kind, back), (600 * int(back), 0))
     for panel, position in zip(edges(kind, h, d), [(1200, 0), (0, h), (600, h)]):
@@ -489,5 +560,7 @@ def paint(kind, h, d):
 
 if __name__ == '__main__':
     OUT.mkdir(parents=True, exist_ok=True)
-    for key, (height, depth, _) in SHAPES.items():
+    selected = sys.argv[2:] or list(SHAPES)
+    for key in selected:
+        height, depth, _ = SHAPES[key]
         paint(key, height, depth)

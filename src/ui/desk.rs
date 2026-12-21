@@ -403,6 +403,9 @@ impl Content<'_> {
             Platform::Nes if m.prefs.nes => 0x4a505b,
             Platform::Nes => 0x9a4335,
             Platform::Gba => 0x504377,
+            Platform::Snes => 0x5d5278,
+            Platform::Pce => 0xa34f2c,
+            Platform::Wswan => 0x2f5c6b,
         };
         let dye = rgb(spine);
         let split = x + w * 0.387;

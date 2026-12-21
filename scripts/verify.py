@@ -19,7 +19,7 @@ with ZipFile(file) as archive:
     assert set(index)==set(names)-{'CHECKSUMS'}
     for path,digest in index.items():
         assert hashlib.sha256(archive.read(path)).hexdigest()==digest, path
-        assert Path(path).suffix.lower() not in ('.rom','.gb','.gbc','.gba','.nes','.unf','.unif','.fds','.zip')
+        assert Path(path).suffix.lower() not in ('.rom','.gb','.gbc','.gba','.nes','.unf','.unif','.fds','.sfc','.smc','.pce','.ws','.wsc','.zip')
     m=json.loads(archive.read('manifest.json'))
     assert m['schema']==3 and m['version']==version
     for key in ['id','name','kind','category','runtime','platform','permissions']:

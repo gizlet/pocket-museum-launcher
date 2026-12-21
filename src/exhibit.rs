@@ -33,16 +33,22 @@ enum Shape {
     Gba,
     Fc,
     Nes,
+    Snes,
+    Pce,
+    Wswan,
     Box,
     SquareBox,
 }
 
-const SHAPES: [Shape; 7] = [
+const SHAPES: [Shape; 10] = [
     Shape::Gb,
     Shape::Gbc,
     Shape::Gba,
     Shape::Fc,
     Shape::Nes,
+    Shape::Snes,
+    Shape::Pce,
+    Shape::Wswan,
     Shape::Box,
     Shape::SquareBox,
 ];
@@ -57,6 +63,9 @@ impl Shape {
             (Platform::Gba, false) => Self::Gba,
             (Platform::Nes, false) if nes => Self::Nes,
             (Platform::Nes, false) => Self::Fc,
+            (Platform::Snes, false) => Self::Snes,
+            (Platform::Pce, false) => Self::Pce,
+            (Platform::Wswan, false) => Self::Wswan,
         }
     }
 
@@ -70,6 +79,9 @@ impl Shape {
             Self::Gba => 357.,
             Self::Fc => 390.,
             Self::Nes => 660.,
+            Self::Snes => 414.,
+            Self::Pce => 678.,
+            Self::Wswan => 402.,
             Self::Box => 732.,
             Self::SquareBox => 612.,
         }
@@ -78,7 +90,10 @@ impl Shape {
     fn depth(self) -> f32 {
         match self {
             Self::Box | Self::SquareBox => 132.,
+            Self::Snes => 98.,
             Self::Fc => 92.,
+            Self::Wswan => 72.,
+            Self::Pce => 34.,
             _ => 84.,
         }
     }
@@ -104,6 +119,13 @@ impl Shape {
             Self::Fc if id == "tour:jungle" => [0.24, 0.48, 0.84, 0.065],
             Self::Fc => [1.15, 0.275, 0.235, 0.065],
             Self::Nes => [1.05, 1.08, 1.07, 0.038],
+            Self::Snes => [1.03, 1.01, 1.08, 0.045],
+            Self::Pce => [1.09, 1.07, 1.03, 0.088],
+            Self::Wswan => [
+                [0.44, 0.50, 0.57, 0.07],
+                [0.37, 0.49, 0.50, 0.07],
+                [0.52, 0.53, 0.58, 0.06],
+            ][choice as usize % 3],
             _ => [1., 1., 1., 0.05],
         }
     }
@@ -130,8 +152,8 @@ struct Print {
 
 pub struct Exhibits {
     program: Program,
-    materials: [Material; 6],
-    shells: [Mesh; 7],
+    materials: [Material; 9],
+    shells: [Mesh; 10],
     cases: [Mesh; 3],
     labels: Vec<Print>,
     count: u64,
@@ -145,7 +167,15 @@ impl Exhibits {
         Self {
             program: Program::new(),
             materials: [
-                "gb.png", "gbc.png", "gba.png", "fc.png", "nes.png", "box.png",
+                "gb.png",
+                "gbc.png",
+                "gba.png",
+                "fc.png",
+                "nes.png",
+                "snes.png",
+                "pce.png",
+                "wswan.png",
+                "box.png",
             ]
             .map(|file| Material::load(&root.join(file))),
             shells: SHAPES.map(|shape| Mesh::upload(&geometry::shell(shape))),
@@ -231,7 +261,7 @@ impl Exhibits {
         let atlas = &self.materials[(shape as usize).min(Shape::Box as usize)];
         let shell = if manual {
             match Shape::for_game(game.platform, false, pose.nes) {
-                Shape::Fc => &self.cases[1],
+                Shape::Fc | Shape::Snes | Shape::Wswan => &self.cases[1],
                 Shape::Gba => &self.cases[2],
                 _ => &self.cases[0],
             }
@@ -267,6 +297,12 @@ mod tests {
             assert_eq!(aspect(Platform::Gbc, false, nes), 1.14);
             assert_eq!(aspect(Platform::Gba, false, nes), 0.595);
             assert_eq!(aspect(Platform::Gba, true, nes), 1.02);
+            assert_eq!(aspect(Platform::Snes, false, nes), 0.69);
+            assert_eq!(aspect(Platform::Snes, true, nes), 1.22);
+            assert_eq!(aspect(Platform::Pce, false, nes), 1.13);
+            assert_eq!(aspect(Platform::Pce, true, nes), 1.22);
+            assert_eq!(aspect(Platform::Wswan, false, nes), 0.67);
+            assert_eq!(aspect(Platform::Wswan, true, nes), 1.22);
         }
     }
 }
