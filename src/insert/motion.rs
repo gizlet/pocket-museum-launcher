@@ -45,6 +45,9 @@ impl Stage {
             Platform::Gb => (2, 1.),
             Platform::Gbc => (3, 0.98),
             Platform::Gba => (4, 0.90),
+            Platform::Snes => (5, 1.06),
+            Platform::Pce => (6, 0.84),
+            Platform::Wswan => (7, 0.94),
         };
         Self {
             w,
@@ -193,6 +196,9 @@ mod tests {
                 (Platform::Gb, false),
                 (Platform::Gbc, false),
                 (Platform::Gba, false),
+                (Platform::Snes, false),
+                (Platform::Pce, false),
+                (Platform::Wswan, false),
             ]
             .into_iter()
             .enumerate()

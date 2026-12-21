@@ -37,6 +37,9 @@ pub(super) fn rom_platform(ext: &str) -> Option<Platform> {
         "gb" => Some(Platform::Gb),
         "gbc" => Some(Platform::Gbc),
         "gba" => Some(Platform::Gba),
+        "sfc" | "smc" => Some(Platform::Snes),
+        "pce" => Some(Platform::Pce),
+        "ws" | "wsc" => Some(Platform::Wswan),
         _ => None,
     }
 }
@@ -129,6 +132,9 @@ impl Library {
                     "gb" => Platform::Gb,
                     "gbc" => Platform::Gbc,
                     "gba" => Platform::Gba,
+                    "snes" => Platform::Snes,
+                    "pce" => Platform::Pce,
+                    "wswan" => Platform::Wswan,
                     _ => return None,
                 }
             }

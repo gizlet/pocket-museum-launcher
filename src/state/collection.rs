@@ -77,7 +77,9 @@ impl Museum {
     pub(super) fn rebuild(&mut self) {
         let mut items = std::mem::take(&mut self.items);
         items.clear();
-        self.available = [true, false, false, false, false, true];
+        self.available = [false; HALLS.len()];
+        self.available[0] = true;
+        self.available[FAVORITES] = true;
         for (i, g) in self.games.iter().enumerate() {
             if self.eligible(i) {
                 self.available[hall_index(g.platform)] = true;

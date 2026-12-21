@@ -38,6 +38,8 @@ pub struct Prefs {
     pub filter: Filter,
     pub selected: String,
     pub hall: usize,
+    #[serde(default)]
+    hall_version: u8,
     pub view: View,
     pub theme: Theme,
     pub music: u8,
@@ -56,6 +58,7 @@ impl Default for Prefs {
             filter: Filter::All,
             selected: String::new(),
             hall: 0,
+            hall_version: HALL_VERSION,
             view: View::Stage,
             theme: Theme::Night,
             music: 4,
@@ -74,6 +77,13 @@ impl Prefs {
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
         p.music = p.music.min(10);
+        if p.hall_version == 0 {
+            // v0.2.0 stored Favorites at hall index 5 before SNES/PCE/WSwan were added.
+            if p.hall == 5 {
+                p.hall = FAVORITES;
+            }
+            p.hall_version = HALL_VERSION;
+        }
         p.hall = p.hall.min(FAVORITES);
         p
     }
@@ -84,8 +94,19 @@ impl Prefs {
         fs::rename(temp, dir.join("gallery.json"))
     }
 }
-const FAVORITES: usize = 5;
-pub const HALLS: [&str; 6] = ["All", "GBA", "GB", "GBC", "FC / NES", "Favorites"];
+const HALL_VERSION: u8 = 1;
+pub const FAVORITES: usize = 8;
+pub const HALLS: [&str; 9] = [
+    "All",
+    "GBA",
+    "GB",
+    "GBC",
+    "FC / NES",
+    "SNES",
+    "PCE",
+    "WSwan",
+    "Favorites",
+];
 pub fn list_rows(w: i32, h: i32) -> usize {
     if w * 10 < h * 12 { 7 } else { 5 }
 }
@@ -173,7 +194,7 @@ pub struct Museum {
     pub screening: bool,
     pub parallax: bool,
     pub preview_offset: f32,
-    available: [bool; 6],
+    available: [bool; HALLS.len()],
     pub dirty: bool,
     pub flash: f32,
     pub(crate) speed: [f32; 2],
@@ -222,7 +243,7 @@ impl Museum {
             screening: false,
             parallax: true,
             preview_offset: 0.,
-            available: [false; 6],
+            available: [false; HALLS.len()],
             dirty: false,
             flash: 0.,
             speed: [0.; 2],
@@ -277,7 +298,7 @@ impl Museum {
     fn matches(&self, i: usize, g: &Game) -> bool {
         match i {
             0 => true,
-            1..=4 => hall_index(g.platform) == i,
+            1..FAVORITES => hall_index(g.platform) == i,
             _ => self.prefs.fav.contains(&g.id),
         }
     }
@@ -799,6 +820,9 @@ fn hall_index(platform: Platform) -> usize {
         Platform::Gb => 2,
         Platform::Gbc => 3,
         Platform::Nes => 4,
+        Platform::Snes => 5,
+        Platform::Pce => 6,
+        Platform::Wswan => 7,
     }
 }
 fn cycle(current: usize, delta: isize, len: usize) -> usize {
@@ -1039,6 +1063,59 @@ mod tests {
             m.tick(1. / 60.);
         }
         assert_eq!(m.idle, 0.);
+    }
+    #[test]
+    fn v020_favorites_hall_migrates_without_disturbing_snes() {
+        let dir = std::env::temp_dir().join(format!("pocket-museum-hall-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("gallery.json"), r#"{"hall":5}"#).unwrap();
+        let migrated = Prefs::load(&dir);
+        assert_eq!(migrated.hall, FAVORITES);
+        assert_eq!(migrated.hall_version, HALL_VERSION);
+        migrated.save(&dir).unwrap();
+        fs::write(dir.join("gallery.json"), r#"{"hall":5,"hall_version":1}"#).unwrap();
+        let snes = Prefs::load(&dir);
+        assert_eq!(snes.hall, hall_index(Platform::Snes));
+        let _ = fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn new_platforms_have_distinct_halls_and_favorites_stays_last() {
+        let mut games = crate::catalog::tour(Path::new("."), false);
+        for (id, platform, title) in [
+            ("dev.mock.snes", Platform::Snes, "Chrono Test"),
+            ("dev.mock.pce", Platform::Pce, "HuCard Test"),
+            ("dev.mock.wswan", Platform::Wswan, "Swan Test"),
+        ] {
+            games.push(Game {
+                id: id.into(),
+                title: title.into(),
+                platform,
+                availability: Availability::Ready,
+                art: None,
+                alternative_art: Vec::new(),
+                subtitle: String::new(),
+                serial: games.len() + 1,
+                installed_at: 0,
+                last_played_at: 0,
+            });
+        }
+        let mut m = Museum::new(games, Prefs::default(), Source::Library, false, None);
+        for (platform, expected_id, expected_label) in [
+            (Platform::Snes, "dev.mock.snes", "SNES"),
+            (Platform::Pce, "dev.mock.pce", "PCE"),
+            (Platform::Wswan, "dev.mock.wswan", "WSwan"),
+        ] {
+            let hall = hall_index(platform);
+            assert!(m.has_hall(hall));
+            assert_eq!(m.hall_name(hall), expected_label);
+            m.prefs.hall = hall;
+            m.rebuild();
+            assert_eq!(m.items.len(), 1);
+            assert_eq!(m.selected().unwrap().id, expected_id);
+        }
+        assert_eq!(HALLS[FAVORITES], "Favorites");
+        assert!(m.has_hall(FAVORITES));
     }
     #[test]
     fn stale_id_or_empty_install() {

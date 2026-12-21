@@ -293,9 +293,9 @@ impl Content<'_> {
         }
         // A single tab strip. Omit empty systems and center the remaining
         // labels between actual shoulder keys, even with a one-game library.
-        let width = (w - 260.).min(505.);
-        let mid = (w + 168.) * 0.5;
-        let tab_widths = [60., 60., 47., 60., 57., 46.];
+        let width = (w - 260.).min(540.);
+        let mid = (w + 170.) * 0.5;
+        let tab_widths = [48., 46., 34., 46., 40., 50., 40., 46., 30.];
         let sum: f32 = tab_widths
             .iter()
             .enumerate()
@@ -303,6 +303,7 @@ impl Content<'_> {
             .map(|(_, v)| v)
             .sum();
         let scale = ((width - 54.) / sum).min(1.36);
+        let tab_size = if scale < 0.92 { 19. } else { TAB };
         let mut left = mid - sum * scale / 2.;
         l.key(left - 18., y, 26., "L");
         l.key(mid + sum * scale / 2. + 18., y, 26., "R");
@@ -315,12 +316,18 @@ impl Content<'_> {
             if active {
                 round(l.cell(left + 1., y - 17., span - 2., 34.), c.brass)
             }
-            let name = if i == 5 { "\u{e2a8}" } else { m.hall_name(i) };
+            let name = if i == state::FAVORITES {
+                "\u{e2a8}"
+            } else if i == 7 && l.bold(tab_size, c.ink).width(m.hall_name(i)) / l.u > span - 5. {
+                "WS"
+            } else {
+                m.hall_name(i)
+            };
             l.caption(
                 left + span / 2.,
                 y,
                 span - 5.,
-                if i == 5 { 25. } else { TAB },
+                if i == state::FAVORITES { 25. } else { tab_size },
                 if active { c.button } else { c.ink },
                 name,
             );
@@ -595,11 +602,12 @@ impl Content<'_> {
         } else {
             g.platform.label()
         };
+        let badge_w = (l.bold(20., c.brass).width(platform) / l.u + 16.).clamp(60., 88.);
         let num = format!("{} / {}", m.cursor + 1, m.items.len());
         let size = l.bold(20., c.muted).width(&num) / l.u;
-        let inset = (size + 28.).clamp(92., 140.);
-        panel(l.cell(19., y - 15., 60., 30.), c.field);
-        l.caption(49., y, 56., 20., c.brass, platform);
+        let inset = (size + 28.).clamp(92., 140.).max(badge_w + 30.);
+        panel(l.cell(19., y - 15., badge_w, 30.), c.field);
+        l.caption(19. + badge_w * 0.5, y, badge_w - 4., 20., c.brass, platform);
         l.bold(20., c.muted)
             .draw((w - 20.) * l.u, y * l.u, 1., &num, (inset - 24.) * l.u);
         let still = m.prefs.still || m.menu.is_some();

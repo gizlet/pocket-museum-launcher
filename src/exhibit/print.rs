@@ -150,16 +150,18 @@ impl Page {
     // A circular outline avoids a mask, alpha discard or an extra texture.
     fn seal(&mut self, face: Face, x: f32, y: f32, radius: f32) {
         let [w, h] = geometry::atlas(self.shape);
+        let die_y = if self.shape.boxed() {
+            732.
+        } else {
+            self.shape.height()
+        };
         let sy = self.y_scale();
         let stamp = |u: f32, v: f32| {
             self.vertex(
                 face,
                 x + u * radius,
                 y + v * radius * sy,
-                [
-                    (1242. + u * 36.) / w,
-                    (h - self.shape.depth() + 42. + v * 36.) / h,
-                ],
+                [(1242. + u * 36.) / w, (die_y + 42. + v * 36.) / h],
                 [u * 0.42 + v * 0.18, 0., 0., 5.],
             )
         };
@@ -344,6 +346,9 @@ fn front(shape: Shape) -> [f32; 5] {
         Shape::Gba => [77., 99., 446., 222., 12.],
         Shape::Fc => [45., 59., 510., 275., 12.],
         Shape::Nes => [190., 39., 368., 451., 8.],
+        Shape::Snes => [74., 68., 452., 256., 14.],
+        Shape::Pce => [58., 134., 484., 402., 12.],
+        Shape::Wswan => [56., 96., 488., 234., 12.],
         Shape::Box | Shape::SquareBox => [21., 58., 558., 636., 4.],
     }
 }
@@ -365,6 +370,9 @@ pub(super) fn layout(
     let family = match shape {
         Shape::Fc => "FC",
         Shape::Nes => "NES",
+        Shape::Snes => "SNES",
+        Shape::Pce => "PCE",
+        Shape::Wswan => "WSwan",
         _ => game.platform.label(),
     };
     let digits = format!("{:03}", game.serial);
@@ -419,10 +427,12 @@ pub(super) fn layout(
     } else if shape == Shape::Gbc {
         page.text(Back, [300., 530., 347., 30.], &number, GOLD, false);
     } else {
-        let (y, h) = if shape.height() < 400. {
-            (101., 144.)
-        } else {
-            (167., 276.)
+        let (y, h) = match shape {
+            Shape::Snes => (108., 152.),
+            Shape::Wswan => (104., 148.),
+            Shape::Pce => (176., 236.),
+            _ if shape.height() < 400. => (101., 144.),
+            _ => (167., 276.),
         };
         page.text(
             Back,

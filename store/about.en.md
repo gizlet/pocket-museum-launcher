@@ -10,7 +10,7 @@ Pick up a cartridge with **X**, turn it with the D-pad and open its case with **
 
 ## First visit
 
-Install NES / Famicom, GB, GBC or GBA games that use RAG. Grant Read apps and Launch apps. Optional status access shows battery, time and connectivity. Allow system pages to open a missing game's details and link its ROM. If storage is offline, reconnect it and press A to check again.
+Install NES / Famicom, SNES / SFC, GB, GBC, GBA, PC Engine (HuCard) or WonderSwan / WSC games that use RAG. Grant Read apps and Launch apps. Optional status access shows battery, time and connectivity. Allow system pages to open a missing game's details and link its ROM. If storage is offline, reconnect it and press A to check again.
 
 Gizlet OS 0.28.1 or newer is recommended. On older systems press A on Link ROM and confirm with X only if the file is already linked.
 

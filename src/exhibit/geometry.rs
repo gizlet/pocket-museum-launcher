@@ -15,7 +15,10 @@ pub(super) fn atlas(shape: Shape) -> [f32; 2] {
     match shape {
         Shape::Box | Shape::SquareBox => [1652., 864.],
         Shape::Gbc => [1884., 768.],
-        _ => [1200. + shape.depth(), shape.height() + shape.depth()],
+        _ => [
+            1200. + shape.depth().max(84.),
+            shape.height() + shape.depth().max(84.),
+        ],
     }
 }
 
@@ -69,8 +72,12 @@ impl Point {
 fn outline(shape: Shape, lip: bool) -> Vec<Point> {
     let r = if shape.boxed() {
         5.
-    } else if shape == Shape::Gba {
+    } else if matches!(shape, Shape::Gba | Shape::Wswan) {
         14.
+    } else if shape == Shape::Pce {
+        18.
+    } else if shape == Shape::Snes {
+        24.
     } else {
         21.
     };
@@ -136,7 +143,7 @@ impl Body {
             half_depth: d * 0.5 + if lip { 7. } else { 0. },
             bevel: if shape.boxed() {
                 3.
-            } else if lip {
+            } else if lip || shape == Shape::Pce {
                 5.
             } else {
                 8.
@@ -268,7 +275,14 @@ mod tests {
 
     #[test]
     fn each_triangle_belongs_to_just_one_half_of_the_case() {
-        for card in [Shape::Gb, Shape::Gba, Shape::Fc] {
+        for card in [
+            Shape::Gb,
+            Shape::Gba,
+            Shape::Fc,
+            Shape::Snes,
+            Shape::Pce,
+            Shape::Wswan,
+        ] {
             let vertices = case(card);
             let split = HINGE / 600.;
             for [a, b, c] in vertices.as_chunks::<3>().0 {

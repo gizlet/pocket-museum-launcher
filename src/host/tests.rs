@@ -31,6 +31,11 @@ fn identifies_rom_by_runner_and_entry_even_for_shared_platform() {
         ("gb", Platform::Gb),
         ("GBC", Platform::Gbc),
         ("gba", Platform::Gba),
+        ("sfc", Platform::Snes),
+        ("SMC", Platform::Snes),
+        ("pce", Platform::Pce),
+        ("ws", Platform::Wswan),
+        ("WSC", Platform::Wswan),
     ] {
         for runner in [RAG, "io.gizlet.runtime-rag"] {
             let mut row = app();
@@ -54,7 +59,7 @@ fn never_infers_runner_from_id_name_or_platform() {
         ("runner", json!("io.gizlet.runtime-rag-custom")),
         ("runner", Value::Null),
         ("entry_extension", Value::Null),
-        ("entry_extension", json!("smc")),
+        ("entry_extension", json!("n64")),
         ("entry_extension", json!("bin/game.gbc")),
         ("kind", json!("service")),
         ("kind", json!("runtime")),
@@ -149,12 +154,24 @@ fn old_host_and_broker_use_only_matching_public_manifests() {
         ("kind", "service"),
         ("entry", "../other.gb"),
         ("entry", "/other.gb"),
-        ("entry", "rom/game.sfc"),
+        ("entry", "rom/game.n64"),
     ] {
         let mut wrong = manifest();
         wrong[key] = value.into();
         f.manifest(&wrong);
         assert!(f.lib.game(&old, 1).is_none(), "{wrong}");
+    }
+    for (entry, expected) in [
+        ("rom/game.sfc", Platform::Snes),
+        ("rom/game.smc", Platform::Snes),
+        ("rom/game.pce", Platform::Pce),
+        ("rom/game.ws", Platform::Wswan),
+        ("rom/game.wsc", Platform::Wswan),
+    ] {
+        let mut valid = manifest();
+        valid["entry"] = entry.into();
+        f.manifest(&valid);
+        assert_eq!(f.lib.game(&old, 1).unwrap().platform, expected, "{entry}");
     }
 }
 
@@ -405,7 +422,16 @@ fn zip_directory_selects_the_first_rom_and_rejects_invalid_sizes() {
         None
     );
     assert_eq!(read(zip(&[("rom/game.gb", 0)])), None);
-    assert_eq!(read(zip(&[("other.smc", 1)])), None);
+    assert_eq!(read(zip(&[("other.n64", 1)])), None);
+    for (name, expected) in [
+        ("rom/game.sfc", Platform::Snes),
+        ("rom/game.smc", Platform::Snes),
+        ("rom/game.PCE", Platform::Pce),
+        ("rom/game.ws", Platform::Wswan),
+        ("rom/game.WSC", Platform::Wswan),
+    ] {
+        assert_eq!(read(zip(&[(name, 1)])), Some(expected), "{name}");
+    }
     assert_eq!(read(zip(&[])), None);
     let mut truncated = zip(&[("rom/game.gb", 1)]);
     truncated.pop();
@@ -422,13 +448,86 @@ fn explicit_zip_may_be_mounted_at_launch_but_empty_public_zip_is_rejected() {
     row["entry_extension"] = "zip".into();
     row["platform"] = "native".into();
     assert!(f.lib.game(&row, 1).is_none());
-    row["platform"] = "nes".into();
-    assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Nes);
+    for (platform, expected) in [
+        ("nes", Platform::Nes),
+        ("gb", Platform::Gb),
+        ("gbc", Platform::Gbc),
+        ("gba", Platform::Gba),
+        ("snes", Platform::Snes),
+        ("pce", Platform::Pce),
+        ("wswan", Platform::Wswan),
+    ] {
+        row["platform"] = platform.into();
+        assert_eq!(
+            f.lib.game(&row, 1).unwrap().platform,
+            expected,
+            "{platform}"
+        );
+    }
     let path = f.dir.join("game.zip");
     fs::write(&path, zip(&[])).unwrap();
     assert!(f.lib.game(&row, 1).is_none());
     fs::write(&path, zip(&[("rom/demo.gbc", 1)])).unwrap();
     assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Gbc);
+    fs::write(&path, zip(&[("rom/demo.pce", 1)])).unwrap();
+    assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Pce);
+    fs::write(&path, zip(&[("rom/demo.sfc", 1)])).unwrap();
+    assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Snes);
+    fs::write(&path, zip(&[("rom/demo.wsc", 1)])).unwrap();
+    assert_eq!(f.lib.game(&row, 1).unwrap().platform, Platform::Wswan);
+}
+
+#[test]
+fn mock_broker_handles_playability_for_snes_pce_and_wswan() {
+    let mut snes = app();
+    snes["id"] = "dev.mock.snes-tale".into();
+    snes["entry_extension"] = "sfc".into();
+    snes["platform"] = "snes".into();
+    snes["playability"] = "missing".into();
+    let mut pce = app();
+    pce["id"] = "dev.mock.pce-card".into();
+    pce["entry_extension"] = "pce".into();
+    pce["platform"] = "pce".into();
+    pce["playability"] = "offline".into();
+    let mut wswan = app();
+    wswan["id"] = "dev.mock.ws-drift".into();
+    wswan["entry_extension"] = "wsc".into();
+    wswan["platform"] = "wswan".into();
+    wswan["playability"] = "ready".into();
+    session(
+        hello("launcher", &["apps.read", "apps.launch"]),
+        vec![
+            (
+                "apps.list",
+                json!({}),
+                json!({"apps": [snes.clone(), pce.clone(), wswan.clone()]}),
+            ),
+            (
+                "apps.get",
+                json!({"id": wswan["id"]}),
+                json!({"app": wswan}),
+            ),
+            (
+                "apps.launch",
+                json!({"id": wswan["id"], "args": [MODE]}),
+                json!({"handoff": "exit_to_run"}),
+            ),
+        ],
+        |host| {
+            let games = host.games().unwrap();
+            assert_eq!(games.len(), 3);
+            assert_eq!(games[0].platform, Platform::Snes);
+            assert_eq!(games[0].availability, Availability::MissingRom);
+            assert_eq!(games[1].platform, Platform::Pce);
+            assert_eq!(games[1].availability, Availability::Offline);
+            assert_eq!(games[2].platform, Platform::Wswan);
+            assert_eq!(games[2].availability, Availability::Ready);
+            assert!(matches!(
+                host.launch(&games[2], Launch::Play),
+                Ok(Handoff::Exit)
+            ));
+        },
+    );
 }
 
 fn request(server: &mut BufReader<UnixStream>, method: &str, params: Value) -> u64 {
