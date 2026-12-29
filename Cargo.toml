@@ -1,6 +1,6 @@
 [package]
 name = "pocket-museum-launcher"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 raylib-sys = { version = "6.0", features = ["SUPPORT_FILEFORMAT_JPG"] }
-gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.1.0", features = ["raylib"] }
+gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v2.3.0", features = ["raylib"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
